@@ -1,0 +1,166 @@
+# Cuentian — Architecture & Agent Guidelines (`AGENTS.md`)
+
+> **MANDATORY MAINTENANCE RULE:** Every agent or chat session that modifies features, data schema, files, business rules, or iOS/PWA behavior in this repository **MUST update this `AGENTS.md` file** in the same turn so it remains the single source of truth for future sessions.
+
+---
+
+## 1. Project Overview & File Structure
+
+**Cuentian** (formerly *Luma*) is a zero-build, single-file Progressive Web App (PWA) for personal finance tracking in Argentine Pesos (`ARS`) with live `USD` conversion, credit-card billing cycles, installment projections, recurring bills, shared expenses (`Por cobrar`), tags/notes, and multi-period analytics.
+
+- `index.html` — Complete self-contained SPA (HTML + Tailwind CSS CDN + Lucide Icons CDN + Vanilla JS).
+- `manifest.json` — Standalone PWA manifest (`Cuentian`, `#F6F6F3` theme/background, **PNG icons only** — no SVG in `icons[]` so iOS Safari never falls back to a generic letter).
+- `sw.js` — Auto-updating Service Worker (**network-first** for HTML/navigation so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v19`).
+- `apple-touch-icon.png` (180×180), `icon-180.png` (180×180), `icon-192.png` (192×192), `icon-512.png` (512×512) — Opaque 24-bit RGB PNG icons (Concept 1: deep forest emerald background, 3D frosted porcelain/emerald `C` ribbon cradling a brushed champagne-gold coin with ascending bars). Linked in `<head>` with clean relative paths (`./apple-touch-icon.png`, `./icon-192.png`, no query strings) so they resolve on both root hosts and subpath hosts like GitHub Pages.
+- `icon.svg` — Vector source mark (kept in repo, intentionally excluded from `manifest.json`).
+
+---
+
+## 2. Visual Design System (**Luma Claro Editorial**)
+
+- **Palette**:
+  - Canvas (`paper`): `#F6F6F3`
+  - Cards (`surface`): `#FFFFFF`
+  - Hairlines (`hairline`): `1px solid #E7E7E2`
+  - Primary ink (`ink`): `#111110`
+  - Secondary muted (`stone`): `#6E6E6A`
+  - Positive / Safe / Income (`forest`): `#0F766E`
+  - Alert / Credit Card / Installments (`terracotta`): `#C2410C`
+  - Primary CTA (`slatecta`): `#1E293B`
+- **Typography**: `Instrument Serif` (brand wordmark `Cuentian.`), `Plus Jakarta Sans` (headings & monetary figures), `Inter` (UI labels). Always apply `tabular-nums` (`font-variant-numeric: tabular-nums`) on every monetary figure and date/counter.
+- **Viewport & Chrome**:
+  - Desktop (`min-width: 481px`): Centered `max-w-[430px]` mobile device frame with subtle shadow and rounded corners.
+  - Mobile (`max-width: 480px`, `display-mode: standalone`): Full-bleed native layout.
+  - **5-Tab Bottom Nav** (`#app-nav`): `Inicio` | `Movim.` | `Análisis` | `Cuotas` | `Fijos` + fixed floating `+` FAB (`#btn-open-quick-add`) anchored bottom-right above `#app-nav`.
+  - Always call `lucide.createIcons()` after every dynamic DOM render.
+
+---
+
+## 3. Data Model & `localStorage` Schema
+
+All user data is persisted under a single versioned key: **`luma_finance_v1`**. Any schema addition **must** be backward-compatible via `migrateLoadedData(parsed)`.
+
+```js
+{
+  settings: {
+    monthlyBudget: 950000, // ARS monthly target for spending-pace chart
+    tutorialSeen: false,   // False on fresh createDemoData(); migrated to true for returning users
+    isDemoData: true,      // True while demo dataset is active; cleared when starting fresh
+    fx: {
+      preferredRateType: 'tarjeta', // 'tarjeta' | 'bolsa' | 'blue' | 'oficial' | 'manual'
+      manualRate: 1450,
+      rates: { tarjeta: 1480, bolsa: 1210, blue: 1240, oficial: 1120 },
+      updatedAt: 'ISO-8601 string | null'
+    }
+  },
+  cards: [
+    // Dynamic user-editable credit cards (CRUD in Ciclos y tarjetas)
+    { id: 'visa', name: 'Visa Galicia', bank: 'Galicia', last4: '4829', closeDay: 24, dueDay: 5, color: '#0F766E' }
+  ],
+  categories: [
+    // Dynamic user-editable expense categories (CRUD in Ciclos y tarjetas)
+    { id: 'comida', name: 'Comida', icon: 'utensils', color: '#0F766E' }
+  ],
+  contacts: ['Sofi', 'Mati', 'Lucas'], // Reusable people names for shared expenses
+  paidCardCycles: { '2026-12|visa': true }, // Optional manual override for card due-date settlement ('YYYY-MM|<cardId>': boolean)
+  transactions: [
+    {
+      id: 'tx-...',
+      type: 'gasto' | 'ingreso',
+      month: 'YYYY-MM',           // Billing/statement month where it impacts totals
+      day: 18,                    // 1..31
+      title: 'Carrefour Express',
+      category: 'comida',         // Category id (or 'ingresos' for cash income)
+      amount: 68400,              // Fixed ARS amount per month/installment
+      paymentMethod: 'contado' | '<card.id>',
+      paymentMethodName: '...',   // Preserved fallback if a card is later deleted
+      installments: 1,
+      currentInstallment: 1,
+      planId: 'plan-...',         // Shared across projected installments of one purchase
+      purchaseMonth: 'YYYY-MM',   // Original purchase month (set when post-closing offset applies)
+      purchaseDay: 26,
+      billingOffset: 0 | 1,       // 1 if purchaseDay > card.closeDay
+      isFixed: false,
+      fixedId: 'fix-...',
+      // Optional USD fields (when logged in USD)
+      currency: 'USD',            // Omitted or 'ARS' for peso transactions
+      usdAmount: 25,              // USD amount for this entry
+      fxRate: 1480,               // Snapshot ARS/USD rate frozen at save time
+      fxType: 'tarjeta',          // 'tarjeta' | 'bolsa' | 'blue' | 'oficial' | 'manual'
+      // Optional Note & Tags
+      note: 'Cumple de Lucas',    // Optional free-text note
+      tags: ['amigos', 'viaje'],  // Normalized lowercase tags without '#'
+      // Optional Shared Expense / Split Bill (for gastos)
+      split: {
+        mode: 'equal' | 'custom',
+        includeMe: true,
+        myShare: 20000,
+        status: 'open' | 'settled',
+        closedAt: 'ISO-8601 | null',
+        reimbursementTxId: 'tx-... | null',
+        participants: [
+          { id: 'p-1', name: 'Sofi', amount: 20000, paid: false }
+        ]
+      }
+    }
+  ],
+  fixedBills: [
+    {
+      id: 'fix-1',
+      title: 'Alquiler + Expensas',
+      category: 'servicios',
+      amount: 420000,
+      dueDay: 5,
+      paymentMethod: 'contado' | '<card.id>',
+      paidMonths: { '2026-12': true }
+    }
+  ]
+}
+```
+
+---
+
+## 4. Key Business Rules
+
+1. **Credit Card Payment-Month Rule (`getCardBillingOffset`)**: Credit card expenses count in the **actual month the statement is paid**, without hiding transactions or using parenthetical totals:
+   - `dueInNextMonth = card.dueDay < card.closeDay ? 1 : 0` (card closes late in month `M`, due early in `M+1`).
+   - `postClosing = purchaseDay > card.closeDay ? 1 : 0`.
+   - `billingOffset = dueInNextMonth + postClosing` (`0`, `1`, or `2` months).
+   - Deferred purchases (`tx.purchaseMonth === monthKey && tx.month > monthKey`) still appear in **`Movimientos`** on their purchase date with a muted **`Pasa a <Mes> · No suma`** pill (and in **`Inicio → Resúmenes de tarjeta → Próximo resumen`**), so nothing "disappears" while never inflating `monthKey` totals.
+   - `paidCardCycles` (`Ya lo pagué` / `Pagada ✓`) is purely a bank-settlement status toggle and never hides or defers transactions out of `tx.month` totals.
+2. **1-Pago Card Charges in `Cuotas`**: Both 1-pago card charges and multi-installment plans appear in the `Cuotas` tab and card commitment projections (`getCardCommitmentForMonth`).
+3. **Card Refunds (`Devolución`)**: A movement with `type === 'ingreso'` and `paymentMethod !== 'contado'` represents a credit card refund. It reduces that card's net cycle total and net monthly expenses without inflating cash income.
+4. **Fixed ARS Snapshot for USD Transactions**: Live ARS/USD rates are fetched from `https://dolarapi.com/v1/dolares` (with cached offline fallback). When a `USD` transaction is saved, its `amount` in `ARS` is calculated and frozen using the selected `fxRate`, so historical totals never drift when future exchange rates move.
+5. **Safe Deletions**:
+   - Deleting a card stamps `paymentMethodName` on existing transactions/fixed bills so historical rows remain readable.
+   - Deleting a category is blocked if only 1 category remains, and reassigns existing transactions/fixed bills to `otros` (or the first remaining category).
+6. **Inicio Hero Hierarchy & Decluttered Layout**: `Inicio` tracks **monthly cashflow / payment-month outflows** (`t.month === monthKey`: `Contado` + card statements due in `monthKey`), displaying (1) Hero Card (`Gastos del mes`, `% vs <MesAnt>`, 2-column split `Contado / Débito` vs `Tarjetas`, and `Gasto acumulado` SVG curve plotting card statements on `card.dueDay` with an opt-in `vs. <MesAnt>` toggle OFF by default), (2) `Resúmenes de tarjeta` (`Vence este mes` + `Próximo resumen`), (3) `Por cobrar · Compartidos` (when non-empty), and (4) `Últimos movimientos`.
+7. **Análisis Periods & Consumption-Date Model**: Supports `Día`, `Mes`, `3M`, `Año`, and custom `Rango` (`Desde` / `Hasta` inclusive by `YYYY-MM-DD`), with interactive SVG Donut, adaptive Contado-vs-Tarjeta SVG Evolution chart, dynamic payment split, Top 5 concepts, `Por etiqueta (#tags)` breakdown (when tagged expenses exist), and auto-generated insights. Unlike `Inicio` (cashflow), **`Análisis` reflects real consumption by purchase date** via `getTxAnalisisMonth(tx)` and `getTxSpendingDay(tx)`: card purchases whose billing shifted (`billingOffset > 0`) appear in the month and week/day they were purchased rather than in the statement payment month.
+8. **Shared Expenses (`Gastos Compartidos`)**:
+   - Any `gasto` can be split (`equal` or `custom`, with optional `includeMe`) among reusable `contacts`.
+   - From creation onward, `getMyExpenseAmount(tx)` computes **only the user's real share (`myShare`)** in `Gastos del mes`, `Movimientos`, `Por categoría`, and `Análisis`, while `Cuotas` and `Resúmenes de tarjeta` preserve the **full bank charge (`tx.amount`)** so card statements and installments remain exact.
+   - Whenever a card cycle has `bankTotal !== myRealTotal` (in `Inicio → Resúmenes de tarjeta`, condensed `Resumen · <Tarjeta>`, or `Cuotas → Ciclos de tarjetas`), an explicit `Tu parte: $ X · De terceros: $ Y` subline is shown.
+   - Shared rows in `Movimientos` & `Inicio` display as a normal expense of `myShare` with a 1-tap expandable drawer showing full bill details (`Total pagado`, `Tu parte`, `Te deben / Cobrado`, participants) and direct `Gestionar cobros` / `Editar gasto` actions.
+   - Open splits surface in **`Por cobrar · Compartidos`** on `Inicio` and via the **`Por cobrar`** filter chip in `Movimientos`.
+   - Tapping a shared bill opens **`#split-detail-modal`** with live 1-tap participant paid checklist, WhatsApp-ready `Copiar resumen`, and `Cerrar cuenta` (marks all paid and settled without inflating income). Settled splits can be reopened (`Reabrir cuenta`).
+9. **Condensed Card Due-Date Summary (`Resumen · <Tarjeta>`)**:
+   - All card movements due in `monthKey` (`tx.month === monthKey && !isDeferred`) condense into a single collapsible **`Resumen · <Tarjeta>`** row on `card.dueDay` (collapsed by default) in `Inicio → Últimos movimientos` and unfiltered `Movimientos`, displaying `Pagada ✓` or `Vencimiento`.
+   - Inside every expanded `Resumen · <Tarjeta>` (and inside `Inicio → Resúmenes de tarjeta`), items are sorted by purchase date descending (`purchaseMonth`, `purchaseDay`) and display the purchase date.
+10. **Quick-Add Modal (`#tx-modal`) Date & Simplicity**:
+   - New movements default to **today's real date** (`new Date()`), using native `<select>` controls (`#tx-day` and `#tx-month`, `16px` mobile for iOS scroll wheel) plus a toggleable inline mini-calendar popover (`#tx-mini-calendar`) with `<` / `>` month navigation and `Hoy` button.
+   - Category chips use a single horizontal scrollable pill strip; **Dividir cuenta** and **Nota / #etiqueta** are collapsed behind compact toggle buttons by default for new movements and auto-expanded when editing a movement that has them.
+11. **First-Time Onboarding Tutorial (`#tutorial-modal`) & Demo Mode**:
+   - Fresh visitors with no `luma_finance_v1` in `localStorage` receive an enriched demo (`createDemoData()`) covering USD transactions (`ChatGPT Plus`), card shared bills (`Asado con amigos` on Visa), credit card refunds (`Reintegro Supermercado Visa`), post-closing 3-cuota purchases (`Mercado Libre · Parlante JBL`), settled/collapsed `Resumen · Mastercard BBVA`, and pending `Visa Galicia`.
+   - When `settings.tutorialSeen === false`, `init()` opens `#tutorial-modal`: a concise 5-step guided tour that navigates tabs in the background (`inicio` → `cuotas` → `movimientos` → `analisis` → `inicio`). Pre-existing users missing `tutorialSeen` migrate to `tutorialSeen: true, isDemoData: false` so their workflow is uninterrupted.
+   - While `settings.isDemoData === true`, `Inicio` shows a slim **Modo demo activo** banner (`Tutorial` / `Borrar demo`) and Step 5 of the tutorial offers **`Borrar demo y empezar de cero`** (via `clearDemoAndStartFresh()`, clearing `transactions`, `fixedBills`, `paidCardCycles`, and `contacts`, preserving `cards` & `categories`, and setting `tutorialSeen: true, isDemoData: false`). Replaying the tutorial from Settings (`#btn-open-tutorial`) on real user data (`isDemoData: false`) never offers to clear data.
+
+---
+
+## 5. iOS PWA Guardrails (DO NOT REGRESS)
+
+- **No Outer Overscroll / Rubber-Banding**: On `@media (max-width: 480px), (display-mode: standalone)`, `html, body` are locked with `position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; height: var(--app-vh, 100svh);`. Only `#main-content` and `.sheet-panel` scroll.
+- **Dynamic Viewport Height (`--app-vh`)**: `syncViewportHeight()` tracks viewport height while ignoring transient soft-keyboard shrinks so bottom chrome never jumps awkwardly.
+- **No iOS Input Auto-Zoom**: Keep `input, select, textarea { font-size: 16px !important; }` inside mobile media queries.
+- **No Focus-Scroll Layout Shift**: Keep `#app-shell { overflow: clip; }` and always call `.focus({ preventScroll: true })` on modal inputs.
+- **Safe Area Clearance**: Preserve `.safe-top` on `#app-header`, `.safe-bottom` on `#app-nav`, and `.sheet-safe-bottom` on all `.sheet-panel` modals so content never clips behind the iPhone Dynamic Island or Home Indicator.
+- **Service Worker Cache**: Bump `CACHE_NAME` in `sw.js` on every update so installed iOS PWAs pick up changes automatically.
