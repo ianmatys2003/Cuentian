@@ -1161,6 +1161,7 @@
       activeTab: 'inicio',          // 'inicio' | 'movimientos' | 'analisis' | 'cuotas' | 'fijos'
       selectedMonthIndex: 6,        // Defaults to 2026-12 (Diciembre 2026)
       homeComparePrev: false,       // Opt-in previous-month dashed line on Home cumulative curve
+      homeChartFilter: 'ambos',     // 'ambos' | 'contado' | 'tarjeta'
       data: createDemoData(),
       filters: {
         search: '',
@@ -1719,6 +1720,12 @@
         .sort((a, b) => (b.day - a.day) || b.id.localeCompare(a.id));
     }
 
+    function getMonthConsumptionTransactions(monthKey) {
+      return state.data.transactions
+        .filter(t => getTxAnalisisMonth(t) === monthKey)
+        .sort((a, b) => (getTxSpendingDay(b) - getTxSpendingDay(a)) || String(b.id || '').localeCompare(String(a.id || '')));
+    }
+
     // Net card bill for a month: includes 1-pago card charges + cuotas - card refunds
     function getCardCommitmentForMonth(monthKey, cardId = null) {
       return state.data.transactions
@@ -1818,15 +1825,19 @@
       return niceFrac * exp;
     }
 
-    function computeDailyCumulativeSeries(monthKey) {
+    function computeDailyCumulativeSeries(monthKey, filterMode = 'ambos') {
       const daysInMonth = getDaysInMonth(monthKey);
       const dailyBuckets = new Array(daysInMonth + 1).fill(0);
-      const monthTxs = state.data.transactions.filter(t => getTxAnalisisMonth(t) === monthKey);
+      const monthTxs = getMonthConsumptionTransactions(monthKey);
 
       for (const tx of monthTxs) {
+        const isCard = Boolean(tx.paymentMethod && tx.paymentMethod !== 'contado');
+        if (filterMode === 'contado' && isCard) continue;
+        if (filterMode === 'tarjeta' && !isCard) continue;
+
         const d = getTxSpendingDay(tx, daysInMonth);
         if (tx.type === 'ingreso') {
-          if (tx.paymentMethod && tx.paymentMethod !== 'contado') {
+          if (isCard) {
             dailyBuckets[d] -= Number(tx.amount) || 0;
           }
           continue;
@@ -1845,10 +1856,10 @@
       return { cumulative, daysInMonth, total: Math.max(0, running), lastActivityDay };
     }
 
-    function buildHomeCumulativeChartSVG(monthKey, comparePrev, curSeries = null) {
-      const cur = curSeries || computeDailyCumulativeSeries(monthKey);
+    function buildHomeCumulativeChartSVG(monthKey, comparePrev, filterMode = 'ambos', curSeries = null) {
+      const cur = curSeries || computeDailyCumulativeSeries(monthKey, filterMode);
       const prevMonthKey = addMonths(monthKey, -1);
-      const prev = comparePrev ? computeDailyCumulativeSeries(prevMonthKey) : null;
+      const prev = comparePrev ? computeDailyCumulativeSeries(prevMonthKey, filterMode) : null;
       const prevShort = formatMonthShort(prevMonthKey);
 
       const now = new Date();
@@ -1862,11 +1873,14 @@
       const rawPeak = Math.max(curPeak, prevPeak, 0);
       const axisMax = rawPeak > 0 ? getNiceAxisMax(rawPeak) : 10000;
 
+      const strokeColor = filterMode === 'tarjeta' ? '#C2410C' : '#0F766E';
+      const gradId = filterMode === 'tarjeta' ? 'cuentian-cum-grad-card' : 'cuentian-cum-grad';
+
       const svgW = 320;
-      const svgH = 104;
+      const svgH = 112;
       const padL = 44;
       const padR = 8;
-      const padT = 10;
+      const padT = 18;
       const padB = 20;
       const plotW = svgW - padL - padR;
       const plotH = svgH - padT - padB;
@@ -1894,6 +1908,41 @@
         prevLinePath = `M ${prevPts.join(' L ')}`;
       }
 
+      // Vertical dashed card closing date markers (shown in 'ambos' & 'tarjeta')
+      let closingMarkersSvg = '';
+      if (filterMode !== 'contado') {
+        const cards = getCards();
+        const byCloseDay = new Map();
+        cards.forEach(c => {
+          const cd = Math.min(Math.max(1, Number(c.closeDay) || 24), cur.daysInMonth);
+          if (!byCloseDay.has(cd)) byCloseDay.set(cd, []);
+          byCloseDay.get(cd).push(c);
+        });
+        const uniqueClosing = Array.from(byCloseDay.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([day, list]) => ({
+            day,
+            x: xForDay(day, cur.daysInMonth),
+            color: list.length === 1 ? (list[0].color || '#C2410C') : '#C2410C',
+            shortName: list.length === 1 ? (list[0].name || 'Cierre').split(' ')[0] : 'Cierre',
+          }));
+
+        closingMarkersSvg = uniqueClosing.map((m, idx) => {
+          const prevM = idx > 0 ? uniqueClosing[idx - 1] : null;
+          const isTight = prevM && Math.abs(m.x - prevM.x) < 42;
+          const label = uniqueClosing.length === 1
+            ? `Cierre ${m.day}`
+            : (isTight ? `C${m.day}` : `${m.shortName} ${m.day}`);
+          const anchor = m.x > svgW - 34 ? 'end' : (m.x < padL + 22 ? 'start' : 'middle');
+          return `
+            <g>
+              <line x1="${m.x.toFixed(1)}" y1="${padT}" x2="${m.x.toFixed(1)}" y2="${(padT + plotH).toFixed(1)}" stroke="${escapeHTML(m.color)}" stroke-opacity="0.55" stroke-width="1.25" stroke-dasharray="2.5 2.5" />
+              <text x="${m.x.toFixed(1)}" y="${padT - 5}" text-anchor="${anchor}" fill="${escapeHTML(m.color)}" font-size="8.5" font-weight="700" font-family="Inter, sans-serif">${escapeHTML(label)}</text>
+            </g>
+          `;
+        }).join('');
+      }
+
       const xTicks = [1, 10, 20, cur.daysInMonth];
       const topLineY = padT.toFixed(1);
       const midLineY = (padT + plotH * 0.5).toFixed(1);
@@ -1907,31 +1956,29 @@
 
       return `
         <div class="space-y-1.5">
-          <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full h-[108px] overflow-visible" role="img" aria-label="Curva diaria de consumo acumulado del mes">
+          <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full h-[116px] overflow-visible" role="img" aria-label="Ritmo de consumo acumulado del mes">
             <defs>
-              <linearGradient id="cuentian-cum-grad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#0F766E" stop-opacity="0.18" />
-                <stop offset="100%" stop-color="#0F766E" stop-opacity="0.01" />
+              <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.18" />
+                <stop offset="100%" stop-color="${strokeColor}" stop-opacity="0.01" />
               </linearGradient>
             </defs>
             <line x1="${padL}" y1="${topLineY}" x2="${svgW - padR}" y2="${topLineY}" stroke="#EFEFEA" stroke-width="1" />
             <line x1="${padL}" y1="${midLineY}" x2="${svgW - padR}" y2="${midLineY}" stroke="#EFEFEA" stroke-width="1" />
             <line x1="${padL}" y1="${baseLineY}" x2="${svgW - padR}" y2="${baseLineY}" stroke="#E7E7E2" stroke-width="1" />
+            ${closingMarkersSvg}
             <text x="${padL - 6}" y="${Number(topLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="600" font-family="Inter, sans-serif">${rawPeak > 0 ? formatCompactARS(axisMax) : '$ 10k'}</text>
             <text x="${padL - 6}" y="${Number(midLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="500" font-family="Inter, sans-serif">${rawPeak > 0 ? formatCompactARS(axisMax / 2) : '$ 5k'}</text>
             <text x="${padL - 6}" y="${Number(baseLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="500" font-family="Inter, sans-serif">$ 0</text>
             ${prevLinePath ? `<path d="${prevLinePath}" fill="none" stroke="#9E9E97" stroke-width="1.5" stroke-dasharray="3.5 3.5" stroke-linecap="round" />` : ''}
-            ${curAreaPath ? `<path d="${curAreaPath}" fill="url(#cuentian-cum-grad)" />` : ''}
-            ${curLinePath ? `<path d="${curLinePath}" fill="none" stroke="#0F766E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />` : ''}
-            <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.5" fill="#0F766E" stroke="#FFFFFF" stroke-width="1.5" />
+            ${curAreaPath ? `<path d="${curAreaPath}" fill="url(#${gradId})" />` : ''}
+            ${curLinePath ? `<path d="${curLinePath}" fill="none" stroke="${strokeColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />` : ''}
+            <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.5" fill="${strokeColor}" stroke="#FFFFFF" stroke-width="1.5" />
             ${xTicks.map((d, idx) => {
               const anchor = idx === 0 ? 'start' : (idx === xTicks.length - 1 ? 'end' : 'middle');
               return `<text x="${xForDay(d, cur.daysInMonth).toFixed(1)}" y="${svgH - 3}" text-anchor="${anchor}" fill="#6E6E6A" font-size="9" font-weight="500" font-family="Inter, sans-serif">${d}</text>`;
             }).join('')}
           </svg>
-          ${cur.total === 0 ? `
-            <p class="text-[10.5px] text-stone leading-snug">Sin compras hechas en ${escapeHTML(formatMonthShort(monthKey))} · Los consumos de meses previos aparecen en su mes de compra.</p>
-          ` : ''}
           ${comparePrev ? `
             <div class="flex items-center justify-between text-[10.5px] text-stone tabular-nums pt-0.5">
               <span class="inline-flex items-center gap-1.5">
@@ -1949,22 +1996,23 @@
 
     function renderInicioView() {
       const monthKey = getSelectedMonthKey();
-      const monthTxs = getMonthTransactions(monthKey);
+      const consumptionTxs = getMonthConsumptionTransactions(monthKey);
 
-      const cardRefundTxs = monthTxs.filter(t => t.type === 'ingreso' && t.paymentMethod !== 'contado');
-      const gastosTxs = monthTxs.filter(t => t.type === 'gasto');
+      const cardRefundTxs = consumptionTxs.filter(t => t.type === 'ingreso' && t.paymentMethod !== 'contado');
+      const gastosTxs = consumptionTxs.filter(t => t.type === 'gasto');
       const contadoGastosTxs = gastosTxs.filter(t => !t.paymentMethod || t.paymentMethod === 'contado');
+      const tarjetaGastosTxs = gastosTxs.filter(t => t.paymentMethod && t.paymentMethod !== 'contado');
 
       const totalRefunds = cardRefundTxs.reduce((acc, t) => acc + t.amount, 0);
       const gastosContado = contadoGastosTxs.reduce((acc, t) => acc + getMyExpenseAmount(t), 0);
-      const gastosTarjetaBruto = gastosTxs.filter(t => t.paymentMethod && t.paymentMethod !== 'contado').reduce((acc, t) => acc + getMyExpenseAmount(t), 0);
+      const gastosTarjetaBruto = tarjetaGastosTxs.reduce((acc, t) => acc + getMyExpenseAmount(t), 0);
       const gastosTarjetaNeto = gastosTarjetaBruto - totalRefunds;
       const totalGastos = gastosContado + gastosTarjetaNeto;
 
-      // Month-over-month delta badge
+      // Month-over-month delta badge (consumption-month model matching Análisis)
       const prevMonthKey = addMonths(monthKey, -1);
       const prevShort = formatMonthShort(prevMonthKey);
-      const prevStats = computePeriodStats(getMonthTransactions(prevMonthKey));
+      const prevStats = computePeriodStats(getMonthConsumptionTransactions(prevMonthKey));
       const prevTotal = prevStats.gastoNeto;
       const momPct = prevTotal > 0 ? Math.round(((totalGastos - prevTotal) / prevTotal) * 100) : null;
 
@@ -1975,14 +2023,15 @@
       const hasCardSummaries = dueCardCycles.length > 0 || postClosingCycles.length > 0;
       const shortM = formatMonthShort(monthKey);
 
-      const recentItems = buildCondensedMovementItems(monthTxs, monthKey, { condenseDueDate: true }).slice(0, 5);
+      const recentItems = consumptionTxs.slice(0, 5);
 
       // Open shared bills ("Por cobrar · Compartidos")
       const openSplits = getOpenSharedTransactions();
       const totalPorCobrar = openSplits.reduce((acc, tx) => acc + (getSplitMetrics(tx)?.pending || 0), 0);
       const totalPendingPeople = openSplits.reduce((acc, tx) => acc + (getSplitMetrics(tx)?.pendingPeople || 0), 0);
 
-      const curConsumptionSeries = computeDailyCumulativeSeries(monthKey);
+      const chartFilter = state.homeChartFilter || 'ambos';
+      const curSeries = computeDailyCumulativeSeries(monthKey, chartFilter);
       const isDemo = Boolean(state.data.settings && state.data.settings.isDemoData);
 
       return `
@@ -2041,17 +2090,17 @@
               </div>
               <div class="font-display font-bold text-[16px] ${gastosTarjetaNeto < 0 ? 'text-forest' : 'text-ink'} tabular-nums">${formatARS(gastosTarjetaNeto)}</div>
               <div class="text-[10.5px] text-stone font-medium mt-0.5 tabular-nums">
-                ${dueCardCycles.length} ${dueCardCycles.length === 1 ? 'resumen' : 'resúmenes'}${totalRefunds > 0 ? ` · <span class="text-forest font-semibold">-${formatCompactARS(totalRefunds)}</span>` : ''}
+                ${tarjetaGastosTxs.length} ${tarjetaGastosTxs.length === 1 ? 'consumo' : 'consumos'}${totalRefunds > 0 ? ` · <span class="text-forest font-semibold">-${formatCompactARS(totalRefunds)}</span>` : ''}
               </div>
             </div>
           </div>
 
-          <!-- Cumulative Monthly Consumption Curve (Day-by-day + Y-axis + opt-in compare) -->
-          <div class="space-y-2">
+          <!-- Cumulative Monthly Consumption Curve (Day-by-day + Y-axis + Ambos/Contado/Tarjeta + card closing line) -->
+          <div class="space-y-2.5">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-[11px] font-semibold text-ink">Consumo acumulado (${escapeHTML(shortM)})</span>
-                <span class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums">${formatCompactARS(curConsumptionSeries.total)}</span>
+                <span class="text-[11px] font-semibold text-ink">Ritmo de gasto (${escapeHTML(shortM)})</span>
+                <span class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums">${formatCompactARS(curSeries.total)}</span>
               </div>
               <button
                 type="button"
@@ -2063,7 +2112,27 @@
                 <span>vs. ${escapeHTML(prevShort)}</span>
               </button>
             </div>
-            ${buildHomeCumulativeChartSVG(monthKey, state.homeComparePrev, curConsumptionSeries)}
+            <div class="inline-flex p-0.5 rounded-full bg-paper border border-hairline">
+              ${[
+                { key: 'ambos', label: 'Ambos' },
+                { key: 'contado', label: 'Contado' },
+                { key: 'tarjeta', label: 'Tarjeta' }
+              ].map(opt => {
+                const active = chartFilter === opt.key;
+                const activeCls = opt.key === 'tarjeta'
+                  ? 'bg-terracotta text-white shadow-sm'
+                  : 'bg-ink text-white shadow-sm';
+                return `
+                  <button
+                    type="button"
+                    data-home-chart-filter="${opt.key}"
+                    aria-pressed="${active}"
+                    class="px-2.5 py-1 rounded-full text-[10.5px] font-semibold transition-all ${active ? activeCls : 'text-stone hover:text-ink'}"
+                  >${opt.label}</button>
+                `;
+              }).join('')}
+            </div>
+            ${buildHomeCumulativeChartSVG(monthKey, state.homeComparePrev, chartFilter, curSeries)}
           </div>
         </section>
 
@@ -2077,7 +2146,7 @@
                 </div>
                 <div>
                   <h2 class="font-display font-bold text-[14px] text-ink tracking-tight">Resúmenes de tarjeta</h2>
-                  <p class="text-[10.5px] text-stone">Vencimientos de ${escapeHTML(shortM)} y próximos cierres</p>
+                  <p class="text-[10.5px] text-stone">Control de pagos y próximos vencimientos</p>
                 </div>
               </div>
               ${dueCardCycles.length > 0 ? `
@@ -2224,7 +2293,7 @@
             </div>
           ` : `
             <div class="bg-surface rounded-[22px] border border-hairline shadow-card-soft divide-y divide-hairline overflow-hidden">
-              ${recentItems.map(item => renderCondensedMovementItem(item, monthKey)).join('')}
+              ${recentItems.map(tx => renderMovementRow(tx, monthKey)).join('')}
             </div>
           `}
         </section>
@@ -2351,14 +2420,13 @@
       const splitMetrics = rootSplitTx ? getSplitMetrics(rootSplitTx) : null;
       const isSharedExpense = !isIngreso && Boolean(splitMetrics);
       const useCardBankMode = Boolean(opts.cardMode);
-      const isDeferred = !useCardBankMode && Boolean(monthKey && tx.purchaseMonth === monthKey && tx.month > monthKey);
 
       const displayAmount = (!useCardBankMode && isSharedExpense) ? getMyExpenseAmount(tx) : tx.amount;
       const isExpandedSplit = !useCardBankMode && isSharedExpense && state.expandedSplitRows.has(tx.id);
       const tags = Array.isArray(tx.tags) ? tx.tags : [];
       const note = (tx.note || '').trim();
-      const postCloseHint = !isDeferred && tx.purchaseMonth && tx.purchaseMonth !== tx.month
-        ? `Compra ${tx.purchaseDay || tx.day} ${formatMonthShort(tx.purchaseMonth)}`
+      const postCloseHint = (!useCardBankMode && tx.paymentMethod && tx.paymentMethod !== 'contado' && tx.month && monthKey && tx.month !== monthKey)
+        ? `Resumen ${formatMonthShort(tx.month)}`
         : '';
 
       const iconWrapClass = isIngreso
@@ -2371,11 +2439,9 @@
         ? `data-toggle-split-row="${tx.id}" aria-expanded="${isExpandedSplit}"`
         : `data-edit-tx="${tx.id}"`;
 
-      const displayDay = (useCardBankMode || isDeferred) ? (tx.purchaseDay || tx.day || 1) : (tx.day || 1);
-      const displayShortM = useCardBankMode
-        ? formatMonthShort(tx.purchaseMonth || tx.month)
-        : (isDeferred ? formatMonthShort(monthKey) : shortM);
-      const amountColorClass = isDeferred ? 'text-stone' : (isIngreso ? 'text-forest' : 'text-ink');
+      const displayDay = useCardBankMode ? (tx.purchaseDay || tx.day || 1) : getTxSpendingDay(tx);
+      const displayShortM = useCardBankMode ? formatMonthShort(tx.purchaseMonth || tx.month) : shortM;
+      const amountColorClass = isIngreso ? 'text-forest' : 'text-ink';
 
       return `
         <div>
@@ -2390,7 +2456,6 @@
                 <div class="flex flex-wrap items-center gap-1.5 mt-1">
                   <span class="text-[11px] text-stone tabular-nums">${displayDay} ${displayShortM} · ${escapeHTML(getPaymentLabel(tx.paymentMethod, tx.paymentMethodName))}</span>
                   ${isUsd ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#F0FDFA] text-forest border border-[#CCFBF1] tabular-nums">${formatUSD(tx.usdAmount)}</span>` : ''}
-                  ${isDeferred ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#FFF7ED] text-terracotta border border-[#FED7AA] tabular-nums">Pasa a ${escapeHTML(formatMonthShort(tx.month))} · No suma</span>` : ''}
                   ${splitMetrics ? (splitMetrics.isOpen
                     ? `<button type="button" data-open-split="${rootSplitTx.id}" class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#FFF7ED] text-terracotta border border-[#FED7AA] hover:bg-[#FFEDD5] tabular-nums">Te deben ${formatCompactARS(splitMetrics.pending)} · ${splitMetrics.paidCount}/${splitMetrics.totalPeople}</button>`
                     : `<button type="button" data-open-split="${rootSplitTx.id}" class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#ECFDF5] text-forest border border-[#A7F3D0] hover:bg-[#D1FAE5]">Cerrada ✓</button>`
@@ -2457,13 +2522,8 @@
 
     function renderMovimientosView() {
       const monthKey = getSelectedMonthKey();
-      const allMonthTxs = getMonthTransactions(monthKey);
-      const deferredTxs = state.data.transactions.filter(
-        t => t.paymentMethod && t.paymentMethod !== 'contado' && t.purchaseMonth === monthKey && t.month > monthKey && (!(t.installments > 1) || t.currentInstallment === 1)
-      );
       const q = state.filters.search.trim().toLowerCase();
-      const hasExplicitCardOrSearch = Boolean(q || state.filters.tag || state.filters.onlyPorCobrar || state.filters.payment !== 'all');
-      const sourceTxs = [...allMonthTxs, ...deferredTxs];
+      const sourceTxs = getMonthConsumptionTransactions(monthKey);
 
       const filtered = sourceTxs.filter(tx => {
         if (state.filters.type !== 'all' && tx.type !== state.filters.type) return false;
@@ -2494,17 +2554,14 @@
 
       const useBankCardNet = state.filters.payment !== 'all' && state.filters.payment !== 'contado';
       const netFiltered = filtered.reduce((acc, t) => {
-        if (t.month !== monthKey) return acc;
         if (t.type === 'ingreso') return acc + t.amount;
         return acc - (useBankCardNet ? t.amount : getMyExpenseAmount(t));
       }, 0);
 
-      const shouldCondense = !hasExplicitCardOrSearch;
-
-      // Group by display day descending (settled card movements move to card.dueDay when condensed)
+      // Group by real purchase/spending day descending
       const groupedMap = new Map();
       for (const tx of filtered) {
-        const key = getEffectiveMovementDisplayDay(tx, monthKey, shouldCondense);
+        const key = getTxSpendingDay(tx);
         if (!groupedMap.has(key)) groupedMap.set(key, []);
         groupedMap.get(key).push(tx);
       }
@@ -2618,7 +2675,6 @@
         ` : `
           <div class="space-y-3.5">
             ${groupedDays.map(([day, txs]) => {
-              const dayItems = buildCondensedMovementItems(txs, monthKey, { condenseDueDate: shouldCondense });
               return `
                 <div>
                   <div class="flex items-center justify-between px-1 mb-1.5">
@@ -2626,7 +2682,7 @@
                     <span class="text-[10.5px] text-stone">${txs.length} ${txs.length === 1 ? 'movimiento' : 'movimientos'}</span>
                   </div>
                   <div class="bg-surface rounded-[22px] border border-hairline shadow-card-soft divide-y divide-hairline overflow-hidden">
-                    ${dayItems.map(item => renderCondensedMovementItem(item, monthKey)).join('')}
+                    ${txs.map(tx => renderMovementRow(tx, monthKey)).join('')}
                   </div>
                 </div>
               `;
@@ -4012,6 +4068,19 @@
           const mainEl = document.getElementById('main-content');
           const prevScroll = mainEl ? mainEl.scrollTop : 0;
           state.homeComparePrev = !state.homeComparePrev;
+          renderApp();
+          if (mainEl) mainEl.scrollTop = prevScroll;
+        });
+      });
+
+      // Home Hero cumulative rhythm chart filter (Ambos | Contado | Tarjeta)
+      document.querySelectorAll('[data-home-chart-filter]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mode = btn.dataset.homeChartFilter;
+          if (!mode || state.homeChartFilter === mode) return;
+          const mainEl = document.getElementById('main-content');
+          const prevScroll = mainEl ? mainEl.scrollTop : 0;
+          state.homeChartFilter = mode;
           renderApp();
           if (mainEl) mainEl.scrollTop = prevScroll;
         });
@@ -5861,8 +5930,8 @@
         tab: 'inicio',
         iconType: 'logo',
         title: 'Bienvenido a Cuentian',
-        body: 'Cargamos una demo completa para mostrarte cómo funciona. En Inicio ves tu gasto total (Contado + Tarjetas), la curva acumulada del mes y los resúmenes por vencer.',
-        pills: ['ARS + USD', 'Curva acumulada', 'Resúmenes'],
+        body: 'Cargamos una demo completa para mostrarte cómo funciona. En Inicio ves tu consumo real del mes por fecha de compra (igual que Análisis), el ritmo diario filtrable (Ambos, Contado o Tarjeta) con líneas de cierre, y tus resúmenes por pagar.',
+        pills: ['ARS + USD', 'Ritmo diario', 'Resúmenes'],
         tip: null,
       },
       {
@@ -5871,7 +5940,7 @@
         icon: 'layers',
         iconWrap: 'bg-[#FFF7ED] border-[#FED7AA] text-terracotta',
         title: 'Tarjetas, vencimientos y cuotas',
-        body: 'Cada compra con tarjeta impacta en el mes real en que la pagás. Si comprás el 20 y vence al mes siguiente, pasa a ese mes (y en Movimientos figura como "Pasa a Ene").',
+        body: 'Cada compra cuenta en Inicio, Movimientos y Análisis el día en que la hacés. Para controlar qué resumen vencido o próximo le pagás al banco, revisá "Resúmenes de tarjeta" en Inicio o la pestaña Cuotas.',
         pills: null,
         tip: 'Usá "Ya lo pagué" en Inicio o Cuotas para tildar que ya le transferiste al banco.',
       },
