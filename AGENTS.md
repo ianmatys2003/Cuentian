@@ -10,7 +10,7 @@
 
 - `index.html` — Complete self-contained SPA (HTML + Tailwind CSS CDN + Lucide Icons CDN + Vanilla JS).
 - `manifest.json` — Standalone PWA manifest (`Cuentian`, `#F6F6F3` theme/background, **PNG icons only** — no SVG in `icons[]` so iOS Safari never falls back to a generic letter).
-- `sw.js` — Auto-updating Service Worker (**network-first** for HTML/navigation so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v19`).
+- `sw.js` — Auto-updating Service Worker (**network-first** for HTML/navigation so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v20`).
 - `apple-touch-icon.png` (180×180), `icon-180.png` (180×180), `icon-192.png` (192×192), `icon-512.png` (512×512) — Opaque 24-bit RGB PNG icons (Concept 1: deep forest emerald background, 3D frosted porcelain/emerald `C` ribbon cradling a brushed champagne-gold coin with ascending bars). Linked in `<head>` with clean relative paths (`./apple-touch-icon.png`, `./icon-192.png`, no query strings) so they resolve on both root hosts and subpath hosts like GitHub Pages.
 - `icon.svg` — Vector source mark (kept in repo, intentionally excluded from `manifest.json`).
 
@@ -134,7 +134,7 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
 5. **Safe Deletions**:
    - Deleting a card stamps `paymentMethodName` on existing transactions/fixed bills so historical rows remain readable.
    - Deleting a category is blocked if only 1 category remains, and reassigns existing transactions/fixed bills to `otros` (or the first remaining category).
-6. **Inicio Hero Hierarchy & Decluttered Layout**: `Inicio` tracks **monthly cashflow / payment-month outflows** (`t.month === monthKey`: `Contado` + card statements due in `monthKey`), displaying (1) Hero Card (`Gastos del mes`, `% vs <MesAnt>`, 2-column split `Contado / Débito` vs `Tarjetas`, and `Gasto acumulado` SVG curve plotting card statements on `card.dueDay` with an opt-in `vs. <MesAnt>` toggle OFF by default), (2) `Resúmenes de tarjeta` (`Vence este mes` + `Próximo resumen`), (3) `Por cobrar · Compartidos` (when non-empty), and (4) `Últimos movimientos`.
+6. **Inicio Hero Hierarchy & Decluttered Layout**: `Inicio` tracks **monthly cashflow / payment-month outflows** (`t.month === monthKey`: `Contado` + card statements due in `monthKey`), displaying (1) Hero Card (`Gastos del mes`, `% vs <MesAnt>`, 2-column split `Contado / Débito` vs `Tarjetas`, and `Gasto acumulado` SVG curve plotting same-month card purchases on `getTxSpendingDay` and carryover prior-month statements on `card.dueDay`, with an opt-in `vs. <MesAnt>` toggle OFF by default), (2) `Resúmenes de tarjeta` (`Vence este mes` + `Próximo resumen`), (3) `Por cobrar · Compartidos` (when non-empty), and (4) `Últimos movimientos`.
 7. **Análisis Periods & Consumption-Date Model**: Supports `Día`, `Mes`, `3M`, `Año`, and custom `Rango` (`Desde` / `Hasta` inclusive by `YYYY-MM-DD`), with interactive SVG Donut, adaptive Contado-vs-Tarjeta SVG Evolution chart, dynamic payment split, Top 5 concepts, `Por etiqueta (#tags)` breakdown (when tagged expenses exist), and auto-generated insights. Unlike `Inicio` (cashflow), **`Análisis` reflects real consumption by purchase date** via `getTxAnalisisMonth(tx)` and `getTxSpendingDay(tx)`: card purchases whose billing shifted (`billingOffset > 0`) appear in the month and week/day they were purchased rather than in the statement payment month.
 8. **Shared Expenses (`Gastos Compartidos`)**:
    - Any `gasto` can be split (`equal` or `custom`, with optional `includeMe`) among reusable `contacts`.
@@ -158,7 +158,7 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
 
 ## 5. iOS PWA Guardrails (DO NOT REGRESS)
 
-- **No Outer Overscroll / Rubber-Banding**: On `@media (max-width: 480px), (display-mode: standalone)`, `html, body` are locked with `position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; height: var(--app-vh, 100svh);`. Only `#main-content` and `.sheet-panel` scroll.
+- **No Outer Overscroll / Rubber-Banding**: On `@media (max-width: 480px), (display-mode: standalone)`, `html` is `height: 100%; overflow: hidden;` and `body` / `#app-shell` are pinned with `position: fixed; inset: 0; height: 100% !important; min-height: 0 !important; overflow: hidden;` (overriding Tailwind `min-h-screen` / `items-center` so iOS standalone never shifts or clips `#app-nav` at the bottom). Only `#main-content` and `.sheet-panel` scroll.
 - **Dynamic Viewport Height (`--app-vh`)**: `syncViewportHeight()` tracks viewport height while ignoring transient soft-keyboard shrinks so bottom chrome never jumps awkwardly.
 - **No iOS Input Auto-Zoom**: Keep `input, select, textarea { font-size: 16px !important; }` inside mobile media queries.
 - **No Focus-Scroll Layout Shift**: Keep `#app-shell { overflow: clip; }` and always call `.focus({ preventScroll: true })` on modal inputs.

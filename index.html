@@ -125,11 +125,11 @@
     }
 
     .safe-top {
-      padding-top: max(14px, env(safe-area-inset-top));
+      padding-top: max(12px, env(safe-area-inset-top, 0px));
     }
 
     .safe-bottom {
-      padding-bottom: max(18px, calc(12px + env(safe-area-inset-bottom, 0px)));
+      padding-bottom: max(14px, env(safe-area-inset-bottom, 0px));
     }
 
     .sheet-safe-bottom {
@@ -163,11 +163,24 @@
     }
 
     @media (max-width: 480px), (display-mode: standalone) {
-      html, body {
+      html {
+        height: 100%;
+        width: 100%;
+        overflow: hidden;
+        overscroll-behavior: none;
+        background: #F6F6F3;
+      }
+
+      body {
         position: fixed;
         inset: 0;
         width: 100%;
-        height: var(--app-vh, 100svh);
+        height: 100% !important;
+        min-height: 0 !important;
+        max-height: 100% !important;
+        display: block !important;
+        margin: 0 !important;
+        padding: 0 !important;
         overflow: hidden;
         overscroll-behavior: none;
         background: #F6F6F3;
@@ -175,16 +188,20 @@
       }
 
       #app-shell {
-        height: var(--app-vh, 100svh);
-        max-height: var(--app-vh, 100svh);
-        border-radius: 0;
-        border: 0;
-        box-shadow: none;
+        position: fixed !important;
+        inset: 0 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        height: 100% !important;
+        max-height: 100% !important;
+        border-radius: 0 !important;
+        border: 0 !important;
+        box-shadow: none !important;
       }
 
       #btn-open-quick-add {
-        bottom: calc(80px + env(safe-area-inset-bottom, 0px));
-        right: 18px;
+        bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+        right: 16px;
       }
 
       /* Prevent iOS Safari input auto-zoom and gray focus overlays */
@@ -200,38 +217,38 @@
   <div id="app-shell" class="relative w-full max-w-[430px] h-[100dvh] sm:h-[864px] sm:max-h-[94vh] bg-paper sm:rounded-[38px] sm:border sm:border-[#DCDCD6] sm:shadow-editorial-frame flex flex-col overflow-hidden">
 
     <!-- Top Bar (Immovable Chrome) -->
-    <header id="app-header" class="shrink-0 px-5 safe-top pb-3 bg-paper/95 backdrop-blur-md border-b border-hairline z-20">
-      <div class="flex items-center justify-between gap-2">
+    <header id="app-header" class="shrink-0 px-3.5 sm:px-5 safe-top pb-2.5 bg-paper/95 backdrop-blur-md border-b border-hairline z-20">
+      <div class="flex items-center justify-between gap-1.5">
         <!-- Editorial Brand Mark & Wordmark -->
-        <button id="btn-brand-home" type="button" class="flex items-center gap-1.5 focus:outline-none">
-          <img src="./icon-180.png?v=15" alt="" class="w-6 h-6 rounded-[7px] shrink-0 object-cover shadow-[0_1px_3px_rgba(13,59,54,0.28)]" />
-          <span class="flex items-baseline gap-0.5">
-            <span class="font-serif text-[23px] leading-none tracking-tight text-ink">Cuentian</span>
-            <span class="w-1.5 h-1.5 rounded-full bg-forest inline-block mb-0.5"></span>
+        <button id="btn-brand-home" type="button" class="flex items-center gap-1.5 shrink-0 focus:outline-none">
+          <img src="./icon-180.png?v=15" alt="" class="w-5 h-5 sm:w-6 sm:h-6 rounded-[6px] shrink-0 object-cover shadow-[0_1px_3px_rgba(13,59,54,0.28)]" />
+          <span class="flex items-baseline gap-0.5 whitespace-nowrap">
+            <span class="font-serif text-[20px] sm:text-[22px] leading-none tracking-tight text-ink">Cuentian</span>
+            <span class="w-1.5 h-1.5 rounded-full bg-forest inline-block mb-0.5 shrink-0"></span>
           </span>
         </button>
 
         <!-- Interactive Month Switcher -->
-        <div class="flex items-center gap-0.5 bg-surface border border-hairline rounded-full px-1 py-0.5 shadow-[0_1px_2px_rgba(17,17,16,0.03)]">
-          <button id="btn-prev-month" type="button" aria-label="Mes anterior" class="w-6 h-6 rounded-full flex items-center justify-center text-stone hover:text-ink hover:bg-paper transition-colors disabled:opacity-30 disabled:pointer-events-none">
+        <div class="flex items-center gap-0.5 bg-surface border border-hairline rounded-full px-1 py-0.5 shadow-[0_1px_2px_rgba(17,17,16,0.03)] shrink-0">
+          <button id="btn-prev-month" type="button" aria-label="Mes anterior" class="w-6 h-6 rounded-full flex items-center justify-center text-stone hover:text-ink hover:bg-paper transition-colors disabled:opacity-30 disabled:pointer-events-none shrink-0">
             <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
           </button>
-          <span id="month-label" class="px-1.5 text-[12px] font-semibold text-ink tracking-tight min-w-[104px] text-center">Diciembre 2026</span>
-          <button id="btn-next-month" type="button" aria-label="Mes siguiente" class="w-6 h-6 rounded-full flex items-center justify-center text-stone hover:text-ink hover:bg-paper transition-colors disabled:opacity-30 disabled:pointer-events-none">
+          <span id="month-label" class="px-1 text-[11px] sm:text-[12px] font-semibold text-ink tracking-tight whitespace-nowrap text-center">Diciembre 2026</span>
+          <button id="btn-next-month" type="button" aria-label="Mes siguiente" class="w-6 h-6 rounded-full flex items-center justify-center text-stone hover:text-ink hover:bg-paper transition-colors disabled:opacity-30 disabled:pointer-events-none shrink-0">
             <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
           </button>
         </div>
 
         <!-- Tappable Card Closing Pill -> Opens Cycles & Settings Sheet -->
-        <button id="btn-open-settings" type="button" aria-label="Ciclos y ajustes" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-surface border border-hairline hover:border-[#CFCFC8] text-[11px] font-medium text-ink transition-all shadow-[0_1px_2px_rgba(17,17,16,0.03)]">
+        <button id="btn-open-settings" type="button" aria-label="Ciclos y ajustes" class="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-surface border border-hairline hover:border-[#CFCFC8] text-[10.5px] font-medium text-ink transition-all shadow-[0_1px_2px_rgba(17,17,16,0.03)] whitespace-nowrap shrink-0">
           <span class="w-1.5 h-1.5 rounded-full bg-terracotta shrink-0"></span>
-          <span id="header-closing-pill" class="tabular-nums">Cierre 24/12</span>
+          <span id="header-closing-pill" class="tabular-nums whitespace-nowrap">Cierre 24/12</span>
         </button>
       </div>
     </header>
 
     <!-- Main Scrollable Viewport (Sole Scrolling Surface) -->
-    <main id="main-content" class="flex-1 min-h-0 overflow-y-auto app-scroll px-5 pt-4 pb-24 space-y-4">
+    <main id="main-content" class="flex-1 min-h-0 overflow-y-auto app-scroll px-4 sm:px-5 pt-3.5 pb-28 space-y-4">
       <!-- Dynamic view content rendered here -->
     </main>
 
@@ -1788,23 +1805,19 @@
       const monthTxs = getMonthTransactions(monthKey);
 
       for (const tx of monthTxs) {
+        const isPrevMonthCarryover = Boolean(tx.purchaseMonth && tx.purchaseMonth < monthKey);
+        const card = (tx.paymentMethod && tx.paymentMethod !== 'contado') ? getCardById(tx.paymentMethod) : null;
+        const d = (isPrevMonthCarryover && card)
+          ? Math.min(Math.max(1, Number(card.dueDay) || 5), daysInMonth)
+          : getTxSpendingDay(tx, daysInMonth);
+
         if (tx.type === 'ingreso') {
           if (tx.paymentMethod && tx.paymentMethod !== 'contado') {
-            const card = getCardById(tx.paymentMethod);
-            const dueDay = Math.min(Math.max(1, Number(card?.dueDay || tx.day) || 5), daysInMonth);
-            dailyBuckets[dueDay] -= Number(tx.amount) || 0;
+            dailyBuckets[d] -= Number(tx.amount) || 0;
           }
           continue;
         }
-        const amt = getMyExpenseAmount(tx);
-        if (!tx.paymentMethod || tx.paymentMethod === 'contado') {
-          const d = Math.min(Math.max(1, Number(tx.day) || 1), daysInMonth);
-          dailyBuckets[d] += amt;
-        } else {
-          const card = getCardById(tx.paymentMethod);
-          const dueDay = Math.min(Math.max(1, Number(card?.dueDay || tx.day) || 5), daysInMonth);
-          dailyBuckets[dueDay] += amt;
-        }
+        dailyBuckets[d] += getMyExpenseAmount(tx);
       }
 
       const cumulative = [0]; // 1-indexed via cumulative[day]
