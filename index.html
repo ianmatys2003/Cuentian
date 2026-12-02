@@ -1799,18 +1799,32 @@
     // 6. VIEW 1: INICIO
     // =========================================================================
 
+    function getNiceAxisMax(rawMax) {
+      if (!rawMax || rawMax <= 0) return 10000;
+      const exp = Math.pow(10, Math.floor(Math.log10(rawMax)));
+      const frac = rawMax / exp;
+      let niceFrac = 1;
+      if (frac <= 1) niceFrac = 1;
+      else if (frac <= 1.2) niceFrac = 1.2;
+      else if (frac <= 1.5) niceFrac = 1.5;
+      else if (frac <= 2) niceFrac = 2;
+      else if (frac <= 2.5) niceFrac = 2.5;
+      else if (frac <= 3) niceFrac = 3;
+      else if (frac <= 4) niceFrac = 4;
+      else if (frac <= 5) niceFrac = 5;
+      else if (frac <= 6) niceFrac = 6;
+      else if (frac <= 8) niceFrac = 8;
+      else niceFrac = 10;
+      return niceFrac * exp;
+    }
+
     function computeDailyCumulativeSeries(monthKey) {
       const daysInMonth = getDaysInMonth(monthKey);
       const dailyBuckets = new Array(daysInMonth + 1).fill(0);
-      const monthTxs = getMonthTransactions(monthKey);
+      const monthTxs = state.data.transactions.filter(t => getTxAnalisisMonth(t) === monthKey);
 
       for (const tx of monthTxs) {
-        const isPrevMonthCarryover = Boolean(tx.purchaseMonth && tx.purchaseMonth < monthKey);
-        const card = (tx.paymentMethod && tx.paymentMethod !== 'contado') ? getCardById(tx.paymentMethod) : null;
-        const d = (isPrevMonthCarryover && card)
-          ? Math.min(Math.max(1, Number(card.dueDay) || 5), daysInMonth)
-          : getTxSpendingDay(tx, daysInMonth);
-
+        const d = getTxSpendingDay(tx, daysInMonth);
         if (tx.type === 'ingreso') {
           if (tx.paymentMethod && tx.paymentMethod !== 'contado') {
             dailyBuckets[d] -= Number(tx.amount) || 0;
@@ -1825,14 +1839,14 @@
       let lastActivityDay = 0;
       for (let d = 1; d <= daysInMonth; d++) {
         if (dailyBuckets[d] !== 0) lastActivityDay = d;
-        running = Math.max(0, running + dailyBuckets[d]);
-        cumulative.push(running);
+        running += dailyBuckets[d];
+        cumulative.push(Math.max(0, running));
       }
-      return { cumulative, daysInMonth, total: running, lastActivityDay };
+      return { cumulative, daysInMonth, total: Math.max(0, running), lastActivityDay };
     }
 
-    function buildHomeCumulativeChartSVG(monthKey, comparePrev) {
-      const cur = computeDailyCumulativeSeries(monthKey);
+    function buildHomeCumulativeChartSVG(monthKey, comparePrev, curSeries = null) {
+      const cur = curSeries || computeDailyCumulativeSeries(monthKey);
       const prevMonthKey = addMonths(monthKey, -1);
       const prev = comparePrev ? computeDailyCumulativeSeries(prevMonthKey) : null;
       const prevShort = formatMonthShort(prevMonthKey);
@@ -1845,19 +1859,20 @@
 
       const curPeak = Math.max(...cur.cumulative, 0);
       const prevPeak = prev ? Math.max(...prev.cumulative, 0) : 0;
-      const maxVal = Math.max(curPeak, prevPeak, 1);
+      const rawPeak = Math.max(curPeak, prevPeak, 0);
+      const axisMax = rawPeak > 0 ? getNiceAxisMax(rawPeak) : 10000;
 
       const svgW = 320;
-      const svgH = 88;
-      const padL = 6;
+      const svgH = 104;
+      const padL = 44;
       const padR = 8;
-      const padT = 8;
+      const padT = 10;
       const padB = 20;
       const plotW = svgW - padL - padR;
       const plotH = svgH - padT - padB;
 
       const xForDay = (d, totalDays) => padL + ((d - 1) / Math.max(1, totalDays - 1)) * plotW;
-      const yForVal = (v) => padT + plotH - (Math.max(0, v) / maxVal) * plotH;
+      const yForVal = (v) => padT + plotH - (Math.max(0, v) / axisMax) * plotH;
 
       const curPoints = [];
       for (let d = 1; d <= activeEndDay; d++) {
@@ -1880,8 +1895,9 @@
       }
 
       const xTicks = [1, 10, 20, cur.daysInMonth];
-      const baseLineY = (padT + plotH).toFixed(1);
+      const topLineY = padT.toFixed(1);
       const midLineY = (padT + plotH * 0.5).toFixed(1);
+      const baseLineY = (padT + plotH).toFixed(1);
 
       const compareCurAtEnd = cur.cumulative[activeEndDay] || 0;
       const comparePrevAtSameDay = prev
@@ -1891,24 +1907,31 @@
 
       return `
         <div class="space-y-1.5">
-          <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full h-[94px] overflow-visible" role="img" aria-label="Curva acumulada de gastos del mes">
+          <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full h-[108px] overflow-visible" role="img" aria-label="Curva diaria de consumo acumulado del mes">
             <defs>
               <linearGradient id="cuentian-cum-grad" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stop-color="#0F766E" stop-opacity="0.18" />
                 <stop offset="100%" stop-color="#0F766E" stop-opacity="0.01" />
               </linearGradient>
             </defs>
+            <line x1="${padL}" y1="${topLineY}" x2="${svgW - padR}" y2="${topLineY}" stroke="#EFEFEA" stroke-width="1" />
             <line x1="${padL}" y1="${midLineY}" x2="${svgW - padR}" y2="${midLineY}" stroke="#EFEFEA" stroke-width="1" />
             <line x1="${padL}" y1="${baseLineY}" x2="${svgW - padR}" y2="${baseLineY}" stroke="#E7E7E2" stroke-width="1" />
+            <text x="${padL - 6}" y="${Number(topLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="600" font-family="Inter, sans-serif">${rawPeak > 0 ? formatCompactARS(axisMax) : '$ 10k'}</text>
+            <text x="${padL - 6}" y="${Number(midLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="500" font-family="Inter, sans-serif">${rawPeak > 0 ? formatCompactARS(axisMax / 2) : '$ 5k'}</text>
+            <text x="${padL - 6}" y="${Number(baseLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="500" font-family="Inter, sans-serif">$ 0</text>
             ${prevLinePath ? `<path d="${prevLinePath}" fill="none" stroke="#9E9E97" stroke-width="1.5" stroke-dasharray="3.5 3.5" stroke-linecap="round" />` : ''}
             ${curAreaPath ? `<path d="${curAreaPath}" fill="url(#cuentian-cum-grad)" />` : ''}
             ${curLinePath ? `<path d="${curLinePath}" fill="none" stroke="#0F766E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />` : ''}
             <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.5" fill="#0F766E" stroke="#FFFFFF" stroke-width="1.5" />
             ${xTicks.map((d, idx) => {
               const anchor = idx === 0 ? 'start' : (idx === xTicks.length - 1 ? 'end' : 'middle');
-              return `<text x="${xForDay(d, cur.daysInMonth).toFixed(1)}" y="${svgH - 3}" text-anchor="${anchor}" fill="#6E6E6A" font-size="9.5" font-weight="500" font-family="Inter, sans-serif">${d}</text>`;
+              return `<text x="${xForDay(d, cur.daysInMonth).toFixed(1)}" y="${svgH - 3}" text-anchor="${anchor}" fill="#6E6E6A" font-size="9" font-weight="500" font-family="Inter, sans-serif">${d}</text>`;
             }).join('')}
           </svg>
+          ${cur.total === 0 ? `
+            <p class="text-[10.5px] text-stone leading-snug">Sin compras hechas en ${escapeHTML(formatMonthShort(monthKey))} · Los consumos de meses previos aparecen en su mes de compra.</p>
+          ` : ''}
           ${comparePrev ? `
             <div class="flex items-center justify-between text-[10.5px] text-stone tabular-nums pt-0.5">
               <span class="inline-flex items-center gap-1.5">
@@ -1959,6 +1982,7 @@
       const totalPorCobrar = openSplits.reduce((acc, tx) => acc + (getSplitMetrics(tx)?.pending || 0), 0);
       const totalPendingPeople = openSplits.reduce((acc, tx) => acc + (getSplitMetrics(tx)?.pendingPeople || 0), 0);
 
+      const curConsumptionSeries = computeDailyCumulativeSeries(monthKey);
       const isDemo = Boolean(state.data.settings && state.data.settings.isDemoData);
 
       return `
@@ -2022,21 +2046,24 @@
             </div>
           </div>
 
-          <!-- Cumulative Monthly Spending Curve (Previous-month compare OFF by default) -->
+          <!-- Cumulative Monthly Consumption Curve (Day-by-day + Y-axis + opt-in compare) -->
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] font-semibold text-ink">Gasto acumulado</span>
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-[11px] font-semibold text-ink">Consumo acumulado (${escapeHTML(shortM)})</span>
+                <span class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums">${formatCompactARS(curConsumptionSeries.total)}</span>
+              </div>
               <button
                 type="button"
                 data-toggle-home-compare="1"
                 aria-pressed="${state.homeComparePrev}"
-                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10.5px] font-semibold transition-all ${state.homeComparePrev ? 'bg-ink text-white border-ink' : 'bg-paper border-hairline text-stone hover:text-ink'}"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10.5px] font-semibold transition-all shrink-0 ${state.homeComparePrev ? 'bg-ink text-white border-ink' : 'bg-paper border-hairline text-stone hover:text-ink'}"
               >
                 <span class="w-2.5 border-t-2 border-dashed ${state.homeComparePrev ? 'border-white/80' : 'border-stone'}"></span>
                 <span>vs. ${escapeHTML(prevShort)}</span>
               </button>
             </div>
-            ${buildHomeCumulativeChartSVG(monthKey, state.homeComparePrev)}
+            ${buildHomeCumulativeChartSVG(monthKey, state.homeComparePrev, curConsumptionSeries)}
           </div>
         </section>
 
@@ -3344,22 +3371,22 @@
           });
         }
       } else if (period === 'mes') {
-        subtitle = 'Contado vs. Tarjeta · por fecha real de compra';
-        const ranges = [
-          { label: '1–6',   min: 1,  max: 6 },
-          { label: '7–12',  min: 7,  max: 12 },
-          { label: '13–18', min: 13, max: 18 },
-          { label: '19–24', min: 19, max: 24 },
-          { label: '25–31', min: 25, max: 31 },
-        ];
-        buckets = ranges.map(r => {
-          const slice = currentTxs.filter(t => {
-            const d = getTxSpendingDay(t);
-            return d >= r.min && d <= r.max;
-          });
+        title = 'Evolución diaria';
+        subtitle = 'Contado vs. Tarjeta · día por día (fecha de compra)';
+        const daysInMonth = getDaysInMonth(monthKey);
+        buckets = [];
+        for (let d = 1; d <= daysInMonth; d++) {
+          const slice = currentTxs.filter(t => getTxSpendingDay(t, daysInMonth) === d);
           const s = computePeriodStats(slice);
-          return { label: r.label, contado: Math.max(0, s.gastosContado), tarjeta: Math.max(0, s.gastosTarjetaNeto), total: Math.max(0, s.gastoNeto) };
-        });
+          buckets.push({
+            label: String(d),
+            fullLabel: `Día ${d}`,
+            dayNum: d,
+            contado: Math.max(0, s.gastosContado),
+            tarjeta: Math.max(0, s.gastosTarjetaNeto),
+            total: Math.max(0, s.gastoNeto),
+          });
+        }
       } else if (period === '3m') {
         title = 'Evolución trimestral';
         buckets = monthKeys.map(mk => {
@@ -3376,34 +3403,44 @@
         });
       }
 
-      const maxVal = Math.max(...buckets.map(b => b.contado + b.tarjeta), 1);
+      const rawMax = Math.max(...buckets.map(b => b.contado + b.tarjeta), 0);
+      const maxVal = rawMax > 0 ? getNiceAxisMax(rawMax) : 10000;
       const peakBucket = buckets.reduce((best, b) => (b.total > best.total ? b : best), { label: '—', total: 0 });
 
       const svgW = 330;
-      const svgH = 122;
-      const chartTop = 18;
-      const chartBottom = 96;
+      const svgH = 128;
+      const padL = 44;
+      const padR = 6;
+      const chartTop = 14;
+      const chartBottom = 104;
       const chartH = chartBottom - chartTop;
-      const slotW = svgW / buckets.length;
-      const barW = period === 'anio' ? Math.min(16, slotW - 8) : Math.min(34, slotW - 18);
+      const plotW = svgW - padL - padR;
+      const slotW = plotW / Math.max(1, buckets.length);
+      const isDailyMode = period === 'mes' || buckets.length > 14;
+      const barW = period === 'mes'
+        ? Math.max(4.5, slotW - 2.5)
+        : (period === 'anio' ? Math.min(14, slotW - 6) : Math.min(32, slotW - 16));
+      const dailyTickSet = period === 'mes' ? new Set([1, 5, 10, 15, 20, 25, buckets.length]) : null;
+      const midLineY = (chartTop + chartH * 0.5).toFixed(1);
 
       const barsSvg = buckets.map((b, i) => {
-        const x = i * slotW + (slotW - barW) / 2;
+        const x = padL + i * slotW + (slotW - barW) / 2;
         const totalB = b.contado + b.tarjeta;
-        const totalH = totalB > 0 ? Math.max(4, (totalB / maxVal) * chartH) : 0;
+        const totalH = totalB > 0 ? Math.max(3, (totalB / maxVal) * chartH) : 0;
         const contadoH = totalB > 0 ? (b.contado / totalB) * totalH : 0;
         const tarjetaH = totalH - contadoH;
         const yContado = chartBottom - contadoH;
         const yTarjeta = yContado - tarjetaH;
-        const showTopVal = period !== 'anio' && totalB > 0;
+        const showTopVal = !isDailyMode && period !== 'anio' && totalB > 0;
+        const showXLabel = dailyTickSet ? dailyTickSet.has(b.dayNum) : true;
 
         return `
           <g>
-            <rect x="${x.toFixed(1)}" y="${chartTop}" width="${barW.toFixed(1)}" height="${chartH}" rx="5" fill="#F4F4F0" />
-            ${contadoH > 0 ? `<rect x="${x.toFixed(1)}" y="${yContado.toFixed(1)}" width="${barW.toFixed(1)}" height="${contadoH.toFixed(1)}" rx="4" fill="#0F766E" />` : ''}
-            ${tarjetaH > 0 ? `<rect x="${x.toFixed(1)}" y="${yTarjeta.toFixed(1)}" width="${barW.toFixed(1)}" height="${tarjetaH.toFixed(1)}" rx="4" fill="#C2410C" />` : ''}
-            ${showTopVal ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(11, yTarjeta - 4).toFixed(1)}" text-anchor="middle" fill="#6E6E6A" font-size="9" font-weight="600" font-family="Inter, sans-serif">${formatCompactARS(totalB)}</text>` : ''}
-            <text x="${(x + barW / 2).toFixed(1)}" y="114" text-anchor="middle" fill="#6E6E6A" font-size="9.5" font-weight="600" font-family="Inter, sans-serif">${escapeHTML(b.label)}</text>
+            <rect x="${x.toFixed(1)}" y="${chartTop}" width="${barW.toFixed(1)}" height="${chartH}" rx="${isDailyMode ? '2' : '5'}" fill="#F4F4F0" />
+            ${contadoH > 0 ? `<rect x="${x.toFixed(1)}" y="${yContado.toFixed(1)}" width="${barW.toFixed(1)}" height="${contadoH.toFixed(1)}" rx="${isDailyMode ? '2' : '4'}" fill="#0F766E" />` : ''}
+            ${tarjetaH > 0 ? `<rect x="${x.toFixed(1)}" y="${yTarjeta.toFixed(1)}" width="${barW.toFixed(1)}" height="${tarjetaH.toFixed(1)}" rx="${isDailyMode ? '2' : '4'}" fill="#C2410C" />` : ''}
+            ${showTopVal ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(10, yTarjeta - 3).toFixed(1)}" text-anchor="middle" fill="#6E6E6A" font-size="8.5" font-weight="600" font-family="Inter, sans-serif">${formatCompactARS(totalB)}</text>` : ''}
+            ${showXLabel ? `<text x="${(x + barW / 2).toFixed(1)}" y="${svgH - 6}" text-anchor="middle" fill="#6E6E6A" font-size="9" font-weight="600" font-family="Inter, sans-serif">${escapeHTML(b.label)}</text>` : ''}
           </g>
         `;
       }).join('');
@@ -3416,14 +3453,19 @@
               <p class="text-[11px] text-stone">${subtitle}</p>
             </div>
             ${peakBucket.total > 0 ? `
-              <span class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums">
+              <span class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums shrink-0">
                 Pico: ${escapeHTML(peakBucket.fullLabel || peakBucket.label)} (${formatCompactARS(peakBucket.total)})
               </span>
             ` : ''}
           </div>
 
-          <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full h-[126px] overflow-visible" role="img" aria-label="${title}">
-            <line x1="0" y1="${chartBottom}" x2="${svgW}" y2="${chartBottom}" stroke="#E7E7E2" stroke-width="1" />
+          <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full h-[132px] overflow-visible" role="img" aria-label="${title}">
+            <line x1="${padL}" y1="${chartTop}" x2="${svgW - padR}" y2="${chartTop}" stroke="#EFEFEA" stroke-width="1" />
+            <line x1="${padL}" y1="${midLineY}" x2="${svgW - padR}" y2="${midLineY}" stroke="#EFEFEA" stroke-width="1" />
+            <line x1="${padL}" y1="${chartBottom}" x2="${svgW - padR}" y2="${chartBottom}" stroke="#E7E7E2" stroke-width="1" />
+            <text x="${padL - 6}" y="${chartTop + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="600" font-family="Inter, sans-serif">${rawMax > 0 ? formatCompactARS(maxVal) : '$ 10k'}</text>
+            <text x="${padL - 6}" y="${Number(midLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="500" font-family="Inter, sans-serif">${rawMax > 0 ? formatCompactARS(maxVal / 2) : '$ 5k'}</text>
+            <text x="${padL - 6}" y="${chartBottom + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="500" font-family="Inter, sans-serif">$ 0</text>
             ${barsSvg}
           </svg>
 
