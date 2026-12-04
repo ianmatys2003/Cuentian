@@ -10,7 +10,7 @@
 
 - `index.html` — Complete self-contained SPA (HTML + Tailwind CSS CDN + Lucide Icons CDN + Vanilla JS).
 - `manifest.json` — Standalone PWA manifest (`Cuentian`, `#F6F6F3` theme/background, **PNG icons only** — no SVG in `icons[]` so iOS Safari never falls back to a generic letter).
-- `sw.js` — Auto-updating Service Worker (**network-first** for HTML/navigation so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v22`).
+- `sw.js` — Auto-updating Service Worker (**network-first** with `cache: 'no-store'` for HTML/navigation and `updateViaCache: 'none'` registration so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v23`).
 - `apple-touch-icon.png` (180×180), `icon-180.png` (180×180), `icon-192.png` (192×192), `icon-512.png` (512×512) — Opaque 24-bit RGB PNG icons (Concept 1: deep forest emerald background, 3D frosted porcelain/emerald `C` ribbon cradling a brushed champagne-gold coin with ascending bars). Linked in `<head>` with clean relative paths (`./apple-touch-icon.png`, `./icon-192.png`, no query strings) so they resolve on both root hosts and subpath hosts like GitHub Pages.
 - `icon.svg` — Vector source mark (kept in repo, intentionally excluded from `manifest.json`).
 
