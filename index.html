@@ -827,6 +827,40 @@
           </div>
         </form>
 
+        <!-- Mercado Pago Sync Section -->
+        <div class="border-t border-hairline pt-4 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-[11px] font-bold uppercase tracking-wider text-stone">Sincronización · Mercado Pago</h3>
+            <span id="sync-status-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-paper border border-hairline text-[10px] font-semibold text-stone">
+              Sin configurar
+            </span>
+          </div>
+          <p class="text-[11px] text-stone leading-snug">
+            Conectá tu puente de Google Apps Script para traer movimientos de tu cuenta de Mercado Pago a una bandeja de pendientes y decidir cuáles cargar.
+          </p>
+          <div class="space-y-2">
+            <div>
+              <label for="sync-url" class="block text-[10.5px] font-semibold text-stone mb-1">URL de la aplicación web (Apps Script)</label>
+              <input id="sync-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" class="w-full bg-paper border border-hairline rounded-xl px-3 py-2 text-xs font-medium text-ink focus:outline-none focus:border-ink/40" />
+            </div>
+            <div>
+              <label for="sync-secret" class="block text-[10.5px] font-semibold text-stone mb-1">Clave secreta (SYNC_SECRET)</label>
+              <input id="sync-secret" type="password" placeholder="Tu clave secreta" autocomplete="off" class="w-full bg-paper border border-hairline rounded-xl px-3 py-2 text-xs font-medium text-ink focus:outline-none focus:border-ink/40" />
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2 pt-0.5">
+            <button id="btn-sync-save-test" type="button" class="py-2.5 px-3 rounded-xl bg-slatecta hover:bg-ink text-white text-[11.5px] font-semibold transition-colors inline-flex items-center justify-center gap-1.5">
+              <i data-lucide="plug" class="w-3.5 h-3.5"></i>
+              <span>Guardar y probar</span>
+            </button>
+            <button id="btn-sync-now" type="button" class="py-2.5 px-3 rounded-xl bg-surface border border-hairline text-ink text-[11.5px] font-semibold hover:bg-paper transition-colors inline-flex items-center justify-center gap-1.5">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-forest"></i>
+              <span>Sincronizar</span>
+            </button>
+          </div>
+          <p id="sync-meta-line" class="text-[10.5px] text-stone hidden"></p>
+        </div>
+
         <!-- Data Management & JSON Backup -->
         <div class="border-t border-hairline pt-4 space-y-2">
           <h3 class="text-[11px] font-bold uppercase tracking-wider text-stone">Datos guardados</h3>
@@ -941,6 +975,35 @@
 
         <!-- Dynamic Footer Buttons -->
         <div id="tutorial-footer" class="pt-1"></div>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL 6: BANDEJA DE PENDIENTES · MERCADO PAGO (#sync-inbox-modal)   -->
+    <!-- =================================================================== -->
+    <div id="sync-inbox-modal" class="sheet-closed pointer-events-none absolute inset-0 z-50 flex flex-col justify-end" role="dialog" aria-modal="true" aria-labelledby="sync-inbox-title">
+      <div data-close-modal="sync-inbox-modal" class="sheet-backdrop absolute inset-0 bg-ink/35"></div>
+
+      <div class="sheet-panel relative w-full bg-surface border-t border-hairline rounded-t-[28px] px-5 pt-3 sheet-safe-bottom shadow-2xl max-h-[88%] overflow-y-auto app-scroll space-y-3.5">
+        <div class="w-9 h-1 rounded-full bg-[#DCDCD6] mx-auto"></div>
+
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <span class="text-[10.5px] font-bold uppercase tracking-wider text-forest block">Sincronización</span>
+            <h2 id="sync-inbox-title" class="font-display font-bold text-[17px] text-ink truncate">Pendientes de Mercado Pago</h2>
+            <p id="sync-inbox-subtitle" class="text-[11px] text-stone">Elegí qué movimientos querés cargar en Cuentian</p>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button id="btn-sync-inbox-refresh" type="button" aria-label="Buscar nuevos" class="w-8 h-8 rounded-full bg-paper border border-hairline flex items-center justify-center text-stone hover:text-ink transition-colors">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+            </button>
+            <button type="button" data-close-modal="sync-inbox-modal" aria-label="Cerrar" class="w-8 h-8 rounded-full bg-paper border border-hairline flex items-center justify-center text-stone hover:text-ink">
+              <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <div id="sync-inbox-list" class="space-y-2.5"></div>
       </div>
     </div>
 
@@ -1079,6 +1142,7 @@
         tutorialSeen: false,
         isDemoData: true,
         fx: createDefaultFx(),
+        sync: createDefaultSync(),
       };
 
       const cards = createDefaultCards();
@@ -1150,7 +1214,9 @@
         { id: 'tx-p-c9', type: 'gasto', month: '2027-05', day: 8, title: 'Frávega · Cafetera Espresso', category: 'compras', amount: 52000, paymentMethod: 'mastercard', installments: 12, currentInstallment: 9, planId: 'plan-cafe' },
       ];
 
-      return { settings, cards, categories, contacts, paidCardCycles, fixedBills, transactions };
+      const processedExternalIds = {};
+
+      return { settings, cards, categories, contacts, paidCardCycles, processedExternalIds, fixedBills, transactions };
     }
 
     // =========================================================================
@@ -1182,6 +1248,7 @@
       },
       txModal: {
         editingId: null,
+        pendingExternalId: null,
         anchorMonth: null,
         type: 'gasto',
         currency: 'ARS',            // 'ARS' | 'USD'
@@ -1227,8 +1294,22 @@
       tutorial: {
         step: 0,
         isOpen: false,
+      },
+      sync: {
+        items: [],
+        loading: false,
+        lastFetchedAt: 0,
+        error: null,
       }
     };
+
+    function createDefaultSync() {
+      return {
+        url: '',
+        secret: '',
+        lastSyncAt: null,
+      };
+    }
 
     function migrateLoadedData(parsed) {
       if (!parsed.settings) parsed.settings = { monthlyBudget: 950000 };
@@ -1243,6 +1324,18 @@
       }
       if (!parsed.paidCardCycles || typeof parsed.paidCardCycles !== 'object') {
         parsed.paidCardCycles = {};
+      }
+      if (!parsed.processedExternalIds || typeof parsed.processedExternalIds !== 'object') {
+        parsed.processedExternalIds = {};
+      }
+      if (!parsed.settings.sync || typeof parsed.settings.sync !== 'object') {
+        parsed.settings.sync = createDefaultSync();
+      } else {
+        parsed.settings.sync = {
+          url: String(parsed.settings.sync.url || '').trim(),
+          secret: String(parsed.settings.sync.secret || '').trim(),
+          lastSyncAt: parsed.settings.sync.lastSyncAt || null,
+        };
       }
       if (!parsed.settings.fx) {
         parsed.settings.fx = createDefaultFx();
@@ -2050,6 +2143,26 @@
                 Borrar demo
               </button>
             </div>
+          </div>
+        ` : ''}
+
+        ${state.sync.items.length > 0 ? `
+          <!-- Pending Mercado Pago Inbox Banner -->
+          <div class="bg-surface border border-[#A7F3D0] rounded-2xl px-3.5 py-3 shadow-card-soft flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-8 h-8 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0]/80 flex items-center justify-center text-forest shrink-0">
+                <i data-lucide="inbox" class="w-4 h-4"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[12.5px] font-bold text-ink truncate tabular-nums">
+                  ${state.sync.items.length} ${state.sync.items.length === 1 ? 'movimiento pendiente' : 'movimientos pendientes'}
+                </p>
+                <p class="text-[11px] text-stone truncate">Mercado Pago · Elegí cuáles cargar</p>
+              </div>
+            </div>
+            <button type="button" data-open-sync-inbox="1" class="px-3 py-1.5 rounded-full bg-slatecta hover:bg-ink text-[11.5px] font-semibold text-white transition-colors shrink-0">
+              Revisar
+            </button>
           </div>
         ` : ''}
 
@@ -4061,6 +4174,9 @@
       document.querySelectorAll('[data-clear-demo-inline]').forEach(btn => {
         btn.addEventListener('click', () => clearDemoAndStartFresh('Demo borrada · ¡Ya podés cargar tus gastos!'));
       });
+      document.querySelectorAll('[data-open-sync-inbox]').forEach(btn => {
+        btn.addEventListener('click', () => openSyncInboxModal());
+      });
 
       // Toggle previous-month comparison curve on Home Hero
       document.querySelectorAll('[data-toggle-home-compare]').forEach(btn => {
@@ -4815,7 +4931,7 @@
       });
     }
 
-    function openTxModal(editingTxId = null) {
+    function openTxModal(editingTxId = null, prefillPending = null) {
       const amountEl = document.getElementById('tx-amount');
       const titleEl = document.getElementById('tx-title');
       const errEl = document.getElementById('tx-error');
@@ -4823,6 +4939,7 @@
 
       errEl.classList.add('hidden');
       state.txModal.editingId = editingTxId;
+      state.txModal.pendingExternalId = (!editingTxId && prefillPending && prefillPending.externalId) ? prefillPending.externalId : null;
       state.txModal.calendarOpen = false;
 
       if (editingTxId) {
@@ -4943,6 +5060,41 @@
         document.getElementById('tx-note').value = '';
         document.getElementById('tx-tag-input').value = '';
         document.getElementById('tx-split-person-input').value = '';
+
+        if (prefillPending) {
+          const parsedDate = parseSyncItemDate(prefillPending.date);
+          state.txModal.anchorMonth = parsedDate.monthKey;
+          state.txModal.calendarMonth = parsedDate.monthKey;
+          populateTxMonthSelect(parsedDate.monthKey);
+          populateTxDaySelect(parsedDate.monthKey, parsedDate.day);
+
+          state.txModal.type = prefillPending.type === 'ingreso' ? 'ingreso' : 'gasto';
+          state.txModal.paymentMethod = resolvePaymentMethodForSyncItem(prefillPending);
+          const pInst = Math.max(1, Number(prefillPending.installments) || 1);
+          const isPresetInst = [1, 3, 6, 12].includes(pInst);
+          state.txModal.installments = isPresetInst ? pInst : 1;
+          state.txModal.customInstallments = !isPresetInst && pInst > 1;
+          if (state.txModal.customInstallments) {
+            document.getElementById('tx-custom-inst').value = pInst;
+          }
+
+          amountEl.value = Math.round(Number(prefillPending.amount) || 0) || '';
+          titleEl.value = prefillPending.title || '';
+
+          if (state.txModal.type === 'gasto') {
+            const matchedCat = detectCategoryFromTitle(titleEl.value);
+            if (matchedCat) {
+              state.txModal.category = matchedCat;
+              state.txModal.autoMatched = true;
+            }
+          } else {
+            state.txModal.category = 'ingresos';
+          }
+
+          document.getElementById('tx-modal-title').textContent = 'Revisar movimiento MP';
+          document.getElementById('tx-modal-subtitle').textContent = `Mercado Pago · ${parsedDate.day} ${formatMonthShort(parsedDate.monthKey)}`;
+          document.getElementById('btn-tx-submit-label').textContent = 'Confirmar y cargar';
+        }
       }
 
       renderTxModalUI();
@@ -5183,6 +5335,12 @@
         tags: tagsVal,
         split: splitVal,
       });
+
+      const pendingExtId = state.txModal.pendingExternalId;
+      state.txModal.pendingExternalId = null;
+      if (pendingExtId) {
+        finalizeSyncItemStatus(pendingExtId, 'approved');
+      }
 
       closeModalById('tx-modal');
       renderApp();
@@ -5747,6 +5905,7 @@
       renderSettingsCardsList();
       renderSettingsCategoriesList();
       renderSettingsFxSection();
+      renderSettingsSyncSection();
       openModalById('settings-modal');
       lucide.createIcons();
     }
@@ -6155,6 +6314,335 @@
     }
 
     // =========================================================================
+    // 13C. MERCADO PAGO SYNC & BANDEJA DE PENDIENTES (#sync-inbox-modal)
+    // =========================================================================
+
+    function getSyncSettings() {
+      if (!state.data.settings) state.data.settings = {};
+      if (!state.data.settings.sync) state.data.settings.sync = createDefaultSync();
+      return state.data.settings.sync;
+    }
+
+    function isSyncConfigured() {
+      const s = getSyncSettings();
+      return Boolean(s.url && s.secret);
+    }
+
+    function buildSyncEndpointUrl(action, extraParams = {}) {
+      const s = getSyncSettings();
+      const base = String(s.url || '').trim();
+      const url = new URL(base);
+      url.searchParams.set('action', action);
+      url.searchParams.set('secret', String(s.secret || '').trim());
+      Object.entries(extraParams).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+      });
+      return url.toString();
+    }
+
+    function parseSyncItemDate(dateStr) {
+      const m = String(dateStr || '').match(/^(\d{4}-\d{2})-(\d{2})/);
+      if (m) {
+        const monthKey = SELECTABLE_MONTHS.includes(m[1]) ? m[1] : getSelectedMonthKey();
+        const day = Math.min(getDaysInMonth(monthKey), Math.max(1, Number(m[2]) || 1));
+        return { monthKey, day };
+      }
+      const now = new Date();
+      const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const monthKey = SELECTABLE_MONTHS.includes(todayKey) ? todayKey : getSelectedMonthKey();
+      return { monthKey, day: now.getDate() };
+    }
+
+    function resolvePaymentMethodForSyncItem(item) {
+      if (item && item.last4) {
+        const clean4 = String(item.last4).replace(/\D/g, '').slice(-4);
+        if (clean4.length === 4) {
+          const card = getCards().find(c => String(c.last4 || '').trim() === clean4);
+          if (card) return card.id;
+        }
+      }
+      return 'contado';
+    }
+
+    function filterUnprocessedSyncItems(rawItems) {
+      const processed = state.data.processedExternalIds || {};
+      return (Array.isArray(rawItems) ? rawItems : []).filter(item => {
+        if (!item || !item.externalId) return false;
+        return !processed[item.externalId];
+      });
+    }
+
+    async function fetchSyncInbox({ silent = true, triggerSyncNow = false } = {}) {
+      if (!isSyncConfigured() || state.sync.loading) return null;
+      state.sync.loading = true;
+      state.sync.error = null;
+      try {
+        const action = triggerSyncNow ? 'syncNow' : 'list';
+        const res = await fetch(buildSyncEndpointUrl(action), { cache: 'no-store' });
+        const json = await res.json();
+        if (!json || !json.ok) {
+          throw new Error((json && json.error) || 'Respuesta inválida del puente');
+        }
+        state.sync.items = filterUnprocessedSyncItems(json.items);
+        state.sync.lastFetchedAt = Date.now();
+        getSyncSettings().lastSyncAt = new Date().toISOString();
+        saveState();
+        renderApp();
+        if (!document.getElementById('sync-inbox-modal').classList.contains('sheet-closed')) {
+          renderSyncInboxModal();
+        }
+        if (!document.getElementById('settings-modal').classList.contains('sheet-closed')) {
+          renderSettingsSyncSection();
+        }
+        return json;
+      } catch (err) {
+        state.sync.error = err && err.message ? err.message : 'Error de conexión';
+        if (!silent) showToast(`Error al sincronizar: ${state.sync.error}`);
+        return null;
+      } finally {
+        state.sync.loading = false;
+      }
+    }
+
+    function finalizeSyncItemStatus(externalId, status) {
+      if (!externalId) return;
+      if (!state.data.processedExternalIds) state.data.processedExternalIds = {};
+      state.data.processedExternalIds[externalId] = status;
+      state.sync.items = state.sync.items.filter(i => i.externalId !== externalId);
+      saveState();
+
+      // Fire-and-forget remote update in Google Sheet so it won't reappear on other devices
+      if (isSyncConfigured()) {
+        fetch(buildSyncEndpointUrl('mark', { id: externalId, status }), { cache: 'no-store' }).catch(() => {});
+      }
+    }
+
+    function approveSyncItemQuick(externalId) {
+      const item = state.sync.items.find(i => i.externalId === externalId);
+      if (!item) return;
+      const { monthKey, day } = parseSyncItemDate(item.date);
+      const isIngreso = item.type === 'ingreso';
+      const title = item.title || 'Movimiento Mercado Pago';
+      const category = isIngreso
+        ? 'ingresos'
+        : (detectCategoryFromTitle(title) || getCategories()[0]?.id || 'otros');
+      const paymentMethod = resolvePaymentMethodForSyncItem(item);
+      const installments = Math.max(1, Number(item.installments) || 1);
+
+      createAndSaveTransaction({
+        type: isIngreso ? 'ingreso' : 'gasto',
+        title,
+        totalAmount: Math.round(Number(item.amount) || 0),
+        category,
+        paymentMethod,
+        installments,
+        day,
+        monthKey,
+        note: 'Importado de Mercado Pago',
+      });
+
+      finalizeSyncItemStatus(externalId, 'approved');
+      renderApp();
+      renderSyncInboxModal();
+      showToast(`Cargado: ${title} · ${isIngreso ? '+' : '-'}${formatARS(item.amount)}`);
+    }
+
+    function dismissSyncItem(externalId) {
+      const item = state.sync.items.find(i => i.externalId === externalId);
+      finalizeSyncItemStatus(externalId, 'dismissed');
+      renderApp();
+      renderSyncInboxModal();
+      if (item) showToast(`Descartado: ${item.title}`);
+    }
+
+    function openSyncItemInTxModal(externalId) {
+      const item = state.sync.items.find(i => i.externalId === externalId);
+      if (!item) return;
+      closeModalById('sync-inbox-modal');
+      openTxModal(null, item);
+    }
+
+    function openSyncInboxModal() {
+      renderSyncInboxModal();
+      openModalById('sync-inbox-modal');
+      lucide.createIcons();
+    }
+
+    function renderSyncInboxModal() {
+      const listEl = document.getElementById('sync-inbox-list');
+      const subEl = document.getElementById('sync-inbox-subtitle');
+      if (!listEl || !subEl) return;
+
+      const items = state.sync.items || [];
+      subEl.textContent = items.length > 0
+        ? `${items.length} ${items.length === 1 ? 'movimiento listo' : 'movimientos listos'} para revisar`
+        : 'Estás al día · No hay movimientos pendientes';
+
+      if (items.length === 0) {
+        listEl.innerHTML = `
+          <div class="rounded-2xl bg-paper border border-hairline p-6 text-center space-y-2.5">
+            <div class="w-10 h-10 rounded-full bg-[#ECFDF5] border border-[#A7F3D0]/80 text-forest flex items-center justify-center mx-auto">
+              <i data-lucide="check" class="w-5 h-5"></i>
+            </div>
+            <p class="text-[13px] font-bold text-ink">Bandeja al día</p>
+            <p class="text-[11.5px] text-stone">No hay movimientos nuevos de Mercado Pago para revisar.</p>
+          </div>
+        `;
+        lucide.createIcons();
+        return;
+      }
+
+      listEl.innerHTML = items.map(item => {
+        const isIngreso = item.type === 'ingreso';
+        const { monthKey, day } = parseSyncItemDate(item.date);
+        const catId = isIngreso ? 'ingresos' : (detectCategoryFromTitle(item.title || '') || getCategories()[0]?.id || 'otros');
+        const catObj = isIngreso ? INGRESO_CATEGORY : getCategoryById(catId);
+        const payId = resolvePaymentMethodForSyncItem(item);
+        const payLabel = getPaymentLabel(payId);
+
+        return `
+          <div class="rounded-2xl bg-paper border border-hairline p-3.5 space-y-2.5">
+            <div class="flex items-start justify-between gap-2.5">
+              <div class="min-w-0 space-y-1">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${isIngreso ? 'bg-[#ECFDF5] text-forest border border-[#A7F3D0]/80' : 'bg-[#FFF7ED] text-terracotta border border-[#FED7AA]'}">
+                    ${isIngreso ? 'Ingreso' : 'Gasto'}
+                  </span>
+                  <span class="text-[10.5px] font-semibold text-stone tabular-nums">${day} ${escapeHTML(formatMonthShort(monthKey))}</span>
+                  <span class="text-[10.5px] text-stone">· ${escapeHTML(payLabel)}</span>
+                </div>
+                <p class="text-[13px] font-bold text-ink leading-snug break-words">${escapeHTML(item.title || 'Movimiento MP')}</p>
+                <div class="flex items-center gap-1.5">
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-hairline text-[10px] font-semibold text-stone">
+                    <i data-lucide="${escapeHTML(catObj.icon || 'tag')}" class="w-2.5 h-2.5"></i>
+                    <span>${escapeHTML(catObj.name)}</span>
+                  </span>
+                </div>
+              </div>
+              <p class="font-display font-bold text-[15px] tabular-nums shrink-0 ${isIngreso ? 'text-forest' : 'text-ink'}">
+                ${isIngreso ? '+' : '-'}${formatARS(item.amount)}
+              </p>
+            </div>
+
+            <div class="flex items-center gap-1.5 pt-0.5">
+              <button type="button" data-sync-approve="${escapeHTML(item.externalId)}" class="flex-1 py-2 px-3 rounded-xl bg-slatecta hover:bg-ink text-white text-[11.5px] font-semibold transition-colors inline-flex items-center justify-center gap-1.5">
+                <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                <span>Cargar</span>
+              </button>
+              <button type="button" data-sync-edit="${escapeHTML(item.externalId)}" class="py-2 px-3 rounded-xl bg-surface border border-hairline hover:border-ink/30 text-ink text-[11.5px] font-semibold transition-colors inline-flex items-center justify-center gap-1">
+                <i data-lucide="pencil" class="w-3 h-3 text-stone"></i>
+                <span>Editar</span>
+              </button>
+              <button type="button" data-sync-dismiss="${escapeHTML(item.externalId)}" aria-label="Descartar" class="py-2 px-2.5 rounded-xl bg-surface border border-hairline hover:border-terracotta/40 text-stone hover:text-terracotta transition-colors inline-flex items-center justify-center">
+                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      listEl.querySelectorAll('[data-sync-approve]').forEach(btn => {
+        btn.addEventListener('click', () => approveSyncItemQuick(btn.dataset.syncApprove));
+      });
+      listEl.querySelectorAll('[data-sync-edit]').forEach(btn => {
+        btn.addEventListener('click', () => openSyncItemInTxModal(btn.dataset.syncEdit));
+      });
+      listEl.querySelectorAll('[data-sync-dismiss]').forEach(btn => {
+        btn.addEventListener('click', () => dismissSyncItem(btn.dataset.syncDismiss));
+      });
+
+      lucide.createIcons();
+    }
+
+    function renderSettingsSyncSection() {
+      const s = getSyncSettings();
+      const urlEl = document.getElementById('sync-url');
+      const secEl = document.getElementById('sync-secret');
+      const badgeEl = document.getElementById('sync-status-badge');
+      const metaEl = document.getElementById('sync-meta-line');
+      if (!urlEl || !secEl || !badgeEl || !metaEl) return;
+
+      urlEl.value = s.url || '';
+      secEl.value = s.secret || '';
+
+      if (isSyncConfigured()) {
+        const count = state.sync.items.length;
+        badgeEl.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0]/80 text-[10px] font-semibold text-forest';
+        badgeEl.textContent = count > 0 ? `Conectado · ${count} pend.` : 'Conectado';
+        if (s.lastSyncAt) {
+          const dt = new Date(s.lastSyncAt);
+          const hhmm = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+          metaEl.textContent = `Última consulta: hoy ${hhmm}`;
+          metaEl.classList.remove('hidden');
+        } else {
+          metaEl.classList.add('hidden');
+        }
+      } else {
+        badgeEl.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-paper border border-hairline text-[10px] font-semibold text-stone';
+        badgeEl.textContent = 'Sin configurar';
+        metaEl.classList.add('hidden');
+      }
+    }
+
+    async function handleSaveAndTestSync() {
+      const urlVal = String(document.getElementById('sync-url')?.value || '').trim();
+      const secVal = String(document.getElementById('sync-secret')?.value || '').trim();
+      const s = getSyncSettings();
+      s.url = urlVal;
+      s.secret = secVal;
+      saveState();
+
+      if (!urlVal || !secVal) {
+        state.sync.items = [];
+        renderSettingsSyncSection();
+        renderApp();
+        showToast('Sincronización desactivada');
+        return;
+      }
+
+      const btn = document.getElementById('btn-sync-save-test');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch(buildSyncEndpointUrl('ping'), { cache: 'no-store' });
+        const json = await res.json();
+        if (!json || !json.ok) {
+          throw new Error((json && json.error) || 'No se pudo conectar');
+        }
+        await fetchSyncInbox({ silent: true, triggerSyncNow: false });
+        renderSettingsSyncSection();
+        showToast(`Conectado · ${state.sync.items.length} pendientes`);
+      } catch (err) {
+        showToast(`Error: ${err && err.message ? err.message : 'Revisá la URL y la clave'}`);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function handleSyncNow(openInboxAfter = false) {
+      if (!isSyncConfigured()) {
+        showToast('Primero guardá tu URL y clave de Apps Script');
+        return;
+      }
+      showToast('Buscando movimientos en Mercado Pago...');
+      const json = await fetchSyncInbox({ silent: false, triggerSyncNow: true });
+      if (!json) return;
+
+      const added = Number(json.added || 0);
+      if (added > 0) {
+        showToast(`Se encontraron ${added} movimientos nuevos`);
+      } else if (json.requestedNewReport) {
+        showToast('Reporte nuevo solicitado a MP · Estará listo en ~15 min');
+      } else {
+        showToast(state.sync.items.length > 0 ? `${state.sync.items.length} movimientos pendientes` : 'Sin movimientos nuevos por ahora');
+      }
+
+      if (openInboxAfter) {
+        closeModalById('settings-modal');
+        openSyncInboxModal();
+      }
+    }
+
+    // =========================================================================
     // 14. IPHONE SHORTCUTS DEEP-LINK HANDLER (URLSearchParams)
     // =========================================================================
 
@@ -6297,6 +6785,7 @@
           closeModalById('fixed-modal');
           closeModalById('settings-modal');
           closeModalById('split-detail-modal');
+          closeModalById('sync-inbox-modal');
           if (state.tutorial.isOpen) dismissTutorialModal();
         }
       });
@@ -6624,6 +7113,10 @@
         openTutorialModal(0);
       });
 
+      document.getElementById('btn-sync-save-test').addEventListener('click', handleSaveAndTestSync);
+      document.getElementById('btn-sync-now').addEventListener('click', () => handleSyncNow(true));
+      document.getElementById('btn-sync-inbox-refresh').addEventListener('click', () => handleSyncNow(false));
+
       // iOS Safari overscroll guard on non-scrollable chrome (header, nav, modal backdrops)
       const preventChromeDrag = (e) => {
         if (e.cancelable) e.preventDefault();
@@ -6662,6 +7155,16 @@
         openTutorialModal(0);
       }
       fetchLiveFxRates(true);
+      if (isSyncConfigured()) {
+        fetchSyncInbox({ silent: true });
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible' && isSyncConfigured()) {
+            if (Date.now() - (state.sync.lastFetchedAt || 0) > 120000) {
+              fetchSyncInbox({ silent: true });
+            }
+          }
+        });
+      }
     }
 
     document.addEventListener('DOMContentLoaded', init);

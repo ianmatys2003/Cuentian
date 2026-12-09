@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cuentian-v23';
+const CACHE_NAME = 'cuentian-v24';
 const CORE_ASSETS = [
   './',
   './index.html',

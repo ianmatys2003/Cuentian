@@ -1,6 +1,8 @@
 # Cuentian — Architecture & Agent Guidelines (`AGENTS.md`)
 
 > **MANDATORY MAINTENANCE RULE:** Every agent or chat session that modifies features, data schema, files, business rules, or iOS/PWA behavior in this repository **MUST update this `AGENTS.md` file** in the same turn so it remains the single source of truth for future sessions.
+>
+> **MANDATORY VERSION BACKUP RULE:** Before committing and pushing any new app update (`cuentian-vN`), **ALWAYS create a git backup tag** (e.g. `backup-v23` on the previous stable commit) and push tags (`git push --tags`) so the user can always roll back to any prior stable release in one step.
 
 ---
 
@@ -10,7 +12,8 @@
 
 - `index.html` — Complete self-contained SPA (HTML + Tailwind CSS CDN + Lucide Icons CDN + Vanilla JS).
 - `manifest.json` — Standalone PWA manifest (`Cuentian`, `#F6F6F3` theme/background, **PNG icons only** — no SVG in `icons[]` so iOS Safari never falls back to a generic letter).
-- `sw.js` — Auto-updating Service Worker (**network-first** with `cache: 'no-store'` for HTML/navigation and `updateViaCache: 'none'` registration so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v23`).
+- `sw.js` — Auto-updating Service Worker (**network-first** with `cache: 'no-store'` for HTML/navigation and `updateViaCache: 'none'` registration so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v24`).
+- `integrations/mp-sync-apps-script.js` — Self-contained Google Apps Script bridge template (bound to a private Google Sheet `Pendientes`) that schedules Mercado Pago `release_report` CSV generation, collapses multi-leg `SOURCE_ID` rows, enriches titles via `/v1/payments/{id}`, and exposes a `SYNC_SECRET`-protected `doGet` Web App (`ping`, `list`, `mark`, `syncNow`) consumed by Cuentian without CORS preflight.
 - `apple-touch-icon.png` (180×180), `icon-180.png` (180×180), `icon-192.png` (192×192), `icon-512.png` (512×512) — Opaque 24-bit RGB PNG icons (Concept 1: deep forest emerald background, 3D frosted porcelain/emerald `C` ribbon cradling a brushed champagne-gold coin with ascending bars). Linked in `<head>` with clean relative paths (`./apple-touch-icon.png`, `./icon-192.png`, no query strings) so they resolve on both root hosts and subpath hosts like GitHub Pages.
 - `icon.svg` — Vector source mark (kept in repo, intentionally excluded from `manifest.json`).
 
@@ -51,6 +54,11 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
       manualRate: 1450,
       rates: { tarjeta: 1480, bolsa: 1210, blue: 1240, oficial: 1120 },
       updatedAt: 'ISO-8601 string | null'
+    },
+    sync: {
+      url: '',          // Optional Google Apps Script Web App URL (/exec)
+      secret: '',       // User's private SYNC_SECRET
+      lastSyncAt: null  // ISO-8601 string | null
     }
   },
   cards: [
@@ -63,6 +71,7 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
   ],
   contacts: ['Sofi', 'Mati', 'Lucas'], // Reusable people names for shared expenses
   paidCardCycles: { '2026-12|visa': true }, // Optional manual override for card due-date settlement ('YYYY-MM|<cardId>': boolean)
+  processedExternalIds: { 'mp-192705778130': 'approved' }, // Deduplication map ('approved' | 'dismissed') for synced external items
   transactions: [
     {
       id: 'tx-...',
@@ -153,6 +162,10 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
    - Fresh visitors with no `luma_finance_v1` in `localStorage` receive an enriched demo (`createDemoData()`) covering USD transactions (`ChatGPT Plus`), card shared bills (`Asado con amigos` on Visa), credit card refunds (`Reintegro Supermercado Visa`), post-closing 3-cuota purchases (`Mercado Libre · Parlante JBL`), settled/collapsed `Resumen · Mastercard BBVA`, and pending `Visa Galicia`.
    - When `settings.tutorialSeen === false`, `init()` opens `#tutorial-modal`: a concise 5-step guided tour that navigates tabs in the background (`inicio` → `cuotas` → `movimientos` → `analisis` → `inicio`). Pre-existing users missing `tutorialSeen` migrate to `tutorialSeen: true, isDemoData: false` so their workflow is uninterrupted.
    - While `settings.isDemoData === true`, `Inicio` shows a slim **Modo demo activo** banner (`Tutorial` / `Borrar demo`) and Step 5 of the tutorial offers **`Borrar demo y empezar de cero`** (via `clearDemoAndStartFresh()`, clearing `transactions`, `fixedBills`, `paidCardCycles`, and `contacts`, preserving `cards` & `categories`, and setting `tutorialSeen: true, isDemoData: false`). Replaying the tutorial from Settings (`#btn-open-tutorial`) on real user data (`isDemoData: false`) never offers to clear data.
+12. **Mercado Pago Sync & Pending Inbox (`#sync-inbox-modal`)**:
+   - Configured optionally in `#settings-modal` (**Sincronización · Mercado Pago**) using a private Google Apps Script Web App URL (`settings.sync.url`) and `SYNC_SECRET` (`settings.sync.secret`), backed by `integrations/mp-sync-apps-script.js`.
+   - Fetches pending items silently on `init()` and `visibilitychange` (throttled to 2 min) via GET endpoints (`ping`, `list`, `mark`, `syncNow`) to avoid CORS preflight issues from GitHub Pages.
+   - When pending items exist, `Inicio` displays a slim **Pendientes de Mercado Pago** banner (`Revisar`) opening `#sync-inbox-modal`, where each movement can be 1-tap loaded (`Cargar`, with auto-matched category), pre-filled into `#tx-modal` (`Editar`), or discarded (`✕`). Approved/dismissed IDs are stored both remotely in the Google Sheet and locally in `processedExternalIds` to prevent duplicates.
 
 ---
 
