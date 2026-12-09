@@ -343,10 +343,20 @@ function fetchPaymentDetailSafe_(sourceId, token) {
 function buildReadableTitle_(detail, item, isExpense) {
   if (detail) {
     const desc = (detail.description || '').trim();
+    const isGenericDesc = !desc || /^(varios|transferencia|alquileres|cuotas|expensas|facturas|haberes|honorarios|préstamos|seguros)$/i.test(desc);
+    const payer = detail.payer || {};
+    const payerName = [payer.first_name, payer.last_name].filter(Boolean).join(' ').trim();
+
+    if (!isExpense && payerName && isGenericDesc) {
+      return 'Transferencia de ' + payerName;
+    }
     if (desc) return desc;
     const poi = detail.point_of_interaction;
     if (poi && poi.business_info && poi.business_info.branch) {
       return String(poi.business_info.branch).trim();
+    }
+    if (!isExpense && payerName) {
+      return 'Transferencia de ' + payerName;
     }
   }
   if (item.paymentMethodType === 'bank_transfer' || item.rawDescription === 'payout') {

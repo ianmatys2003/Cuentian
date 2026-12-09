@@ -1300,6 +1300,8 @@
         loading: false,
         lastFetchedAt: 0,
         error: null,
+        ignoredClusterKeys: new Set(),
+        linkingExternalId: null,
       }
     };
 
@@ -6463,9 +6465,270 @@
     }
 
     function openSyncInboxModal() {
+      state.sync.linkingExternalId = null;
       renderSyncInboxModal();
       openModalById('sync-inbox-modal');
       lucide.createIcons();
+    }
+
+    function syncDateToTs(dateStr) {
+      const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (!m) return Date.now();
+      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+    }
+
+    function txToDateTs(tx) {
+      const mk = getTxAnalisisMonth(tx);
+      const day = getTxSpendingDay(tx);
+      const [y, m] = String(mk || '2026-12').split('-').map(Number);
+      return new Date(y || 2026, (m || 12) - 1, day || 1).getTime();
+    }
+
+    function extractPayerLabel(item, idx) {
+      const raw = String(item?.title || '').trim();
+      const generic = /^(varios|transferencia|transferencia recibida.*|ingreso mercado pago|pago mercado pago)$/i;
+      if (raw && !generic.test(raw)) {
+        return raw.replace(/^transferencia\s+(de|recibida\s+de)\s+/i, '').trim() || `Persona ${idx + 1}`;
+      }
+      return `Persona ${idx + 1}`;
+    }
+
+    function detectSharedClusters(items) {
+      const pendingIncomes = (items || []).filter(i => i.type === 'ingreso' && Number(i.amount) > 0);
+      if (pendingIncomes.length === 0) return [];
+
+      const pendingExpenses = (items || []).filter(i => i.type === 'gasto' && Number(i.amount) > 0);
+      const usedIncomeIds = new Set();
+      const clusters = [];
+      const DAY_MS = 86400000;
+
+      // Build candidate expenses (pending first, then recent saved gastos)
+      const candidateExpenses = [
+        ...pendingExpenses.map(exp => ({
+          expenseKind: 'pending',
+          id: exp.externalId,
+          title: exp.title || 'Gasto MP',
+          amount: Math.round(Number(exp.amount) || 0),
+          ts: syncDateToTs(exp.date),
+          raw: exp,
+        })),
+        ...state.data.transactions
+          .filter(t => t.type === 'gasto' && Number(t.amount) > 0 && (!t.split || t.split.status !== 'settled'))
+          .map(t => ({
+            expenseKind: 'existing',
+            id: t.id,
+            title: t.title || 'Gasto',
+            amount: Math.round(Number(t.amount) || 0),
+            ts: txToDateTs(t),
+            raw: t,
+          })),
+      ];
+
+      candidateExpenses.forEach(exp => {
+        const G = exp.amount;
+        if (G <= 0) return;
+
+        // Find pending incomes within [-1, +6] days that are strictly smaller than G
+        const nearby = pendingIncomes.filter(inc => {
+          if (usedIncomeIds.has(inc.externalId)) return false;
+          const diffDays = (syncDateToTs(inc.date) - exp.ts) / DAY_MS;
+          const amt = Math.round(Number(inc.amount) || 0);
+          return diffDays >= -1 && diffDays <= 6 && amt > 0 && amt < G && amt >= G * 0.08;
+        });
+
+        if (nearby.length === 0) return;
+
+        // Check for 2+ transfers whose sum <= G (strong shared-bill signal)
+        let matched = [];
+        if (nearby.length >= 2) {
+          // Prefer transfers with matching amounts (equal split)
+          const sorted = [...nearby].sort((a, b) => Number(b.amount) - Number(a.amount));
+          let runningSum = 0;
+          for (const inc of sorted) {
+            const amt = Math.round(Number(inc.amount) || 0);
+            if (runningSum + amt <= G * 1.02) {
+              matched.push(inc);
+              runningSum += amt;
+            }
+          }
+          if (matched.length < 2) matched = [];
+        }
+
+        // Also match a single transfer if it is an exact 1/2, 1/3 or 1/4 split of G (±2%)
+        if (matched.length === 0) {
+          const exactSplit = nearby.find(inc => {
+            const ratio = G / Number(inc.amount);
+            const nearest = Math.round(ratio);
+            return nearest >= 2 && nearest <= 4 && Math.abs(ratio - nearest) / nearest <= 0.025;
+          });
+          if (exactSplit) matched = [exactSplit];
+        }
+
+        if (matched.length === 0) return;
+
+        const reimbursed = matched.reduce((acc, i) => acc + Math.round(Number(i.amount) || 0), 0);
+        const myShare = Math.max(0, G - reimbursed);
+        const key = `exp:${exp.expenseKind}:${exp.id}:${matched.map(i => i.externalId).sort().join(',')}`;
+
+        if (!state.sync.ignoredClusterKeys.has(key)) {
+          matched.forEach(i => usedIncomeIds.add(i.externalId));
+          clusters.push({
+            key,
+            kind: 'matched_expense',
+            expenseKind: exp.expenseKind,
+            expense: exp,
+            incomes: matched,
+            totalBill: G,
+            reimbursed,
+            myShare,
+          });
+        }
+      });
+
+      // Second pass: 2+ remaining transfers with identical amount (±2%) within 5 days (e.g. paid by credit card)
+      const leftover = pendingIncomes.filter(i => !usedIncomeIds.has(i.externalId));
+      const groupedByAmt = [];
+      leftover.forEach(inc => {
+        const amt = Math.round(Number(inc.amount) || 0);
+        const ts = syncDateToTs(inc.date);
+        const found = groupedByAmt.find(g =>
+          Math.abs(g.refAmount - amt) / Math.max(1, g.refAmount) <= 0.02 &&
+          Math.abs(g.refTs - ts) <= 5 * DAY_MS
+        );
+        if (found) {
+          found.incomes.push(inc);
+        } else {
+          groupedByAmt.push({ refAmount: amt, refTs: ts, incomes: [inc] });
+        }
+      });
+
+      groupedByAmt.forEach(g => {
+        if (g.incomes.length < 2) return;
+        const key = `multi:${g.incomes.map(i => i.externalId).sort().join(',')}`;
+        if (state.sync.ignoredClusterKeys.has(key)) return;
+        const reimbursed = g.incomes.reduce((acc, i) => acc + Math.round(Number(i.amount) || 0), 0);
+        clusters.push({
+          key,
+          kind: 'transfers_only',
+          incomes: g.incomes,
+          perPerson: g.refAmount,
+          reimbursed,
+        });
+      });
+
+      return clusters;
+    }
+
+    function attachReimbursementsToExistingTx(txId, incomeItems) {
+      const tx = state.data.transactions.find(t => t.id === txId);
+      if (!tx) return false;
+      const existingParts = (tx.split && Array.isArray(tx.split.participants))
+        ? tx.split.participants.map(p => ({ ...p }))
+        : [];
+
+      incomeItems.forEach((inc, idx) => {
+        const amt = Math.round(Number(inc.amount) || 0);
+        // If there is an unpaid participant with matching amount, mark them paid instead of duplicating
+        const unpaidMatch = existingParts.find(p => !p.paid && Math.abs(Number(p.amount) - amt) / Math.max(1, amt) <= 0.03);
+        if (unpaidMatch) {
+          unpaidMatch.paid = true;
+        } else {
+          existingParts.push({
+            id: `p-mp-${Date.now()}-${idx}`,
+            name: extractPayerLabel(inc, existingParts.length),
+            amount: amt,
+            paid: true,
+          });
+        }
+      });
+
+      const totalOthers = existingParts.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+      const myShare = Math.max(0, Math.round(Number(tx.amount) - totalOthers));
+      const allPaid = existingParts.length > 0 && existingParts.every(p => p.paid);
+
+      tx.split = {
+        mode: 'custom',
+        includeMe: myShare > 0,
+        myShare,
+        status: allPaid ? 'settled' : 'open',
+        closedAt: allPaid ? new Date().toISOString() : null,
+        reimbursementTxId: null,
+        participants: existingParts,
+      };
+
+      incomeItems.forEach(inc => finalizeSyncItemStatus(inc.externalId, 'approved'));
+      saveState();
+      return { tx, myShare };
+    }
+
+    function confirmSharedCluster(clusterKey) {
+      const clusters = detectSharedClusters(state.sync.items || []);
+      const cluster = clusters.find(c => c.key === clusterKey);
+      if (!cluster || cluster.kind !== 'matched_expense') return;
+
+      if (cluster.expenseKind === 'existing') {
+        const res = attachReimbursementsToExistingTx(cluster.expense.id, cluster.incomes);
+        if (!res) return;
+        renderApp();
+        renderSyncInboxModal();
+        showToast(`Compartido vinculado · Tu parte: ${formatARS(res.myShare)}`);
+        return;
+      }
+
+      // Pending expense + pending transfers -> create shared expense directly
+      const exp = cluster.expense.raw;
+      const { monthKey, day } = parseSyncItemDate(exp.date);
+      const title = exp.title || 'Gasto compartido MP';
+      const category = detectCategoryFromTitle(title) || getCategories()[0]?.id || 'otros';
+      const paymentMethod = resolvePaymentMethodForSyncItem(exp);
+      const installments = Math.max(1, Number(exp.installments) || 1);
+      const participants = cluster.incomes.map((inc, idx) => ({
+        id: `p-mp-${Date.now()}-${idx}`,
+        name: extractPayerLabel(inc, idx),
+        amount: Math.round(Number(inc.amount) || 0),
+        paid: true,
+      }));
+
+      createAndSaveTransaction({
+        type: 'gasto',
+        title,
+        totalAmount: cluster.totalBill,
+        category,
+        paymentMethod,
+        installments,
+        day,
+        monthKey,
+        note: 'Cuenta compartida detectada de Mercado Pago',
+        split: {
+          mode: 'custom',
+          includeMe: cluster.myShare > 0,
+          myShare: cluster.myShare,
+          status: 'settled',
+          closedAt: new Date().toISOString(),
+          reimbursementTxId: null,
+          participants,
+        },
+      });
+
+      finalizeSyncItemStatus(exp.externalId, 'approved');
+      cluster.incomes.forEach(inc => finalizeSyncItemStatus(inc.externalId, 'approved'));
+      renderApp();
+      renderSyncInboxModal();
+      showToast(`Compartido guardado · Tu parte: ${formatARS(cluster.myShare)}`);
+    }
+
+    function getRecentCandidateExpensesForLink(incomeItem) {
+      const incTs = syncDateToTs(incomeItem.date);
+      const incAmt = Math.round(Number(incomeItem.amount) || 0);
+      const DAY_MS = 86400000;
+      return state.data.transactions
+        .filter(t => {
+          if (t.type !== 'gasto' || Number(t.amount) < incAmt) return false;
+          const diff = Math.abs(incTs - txToDateTs(t)) / DAY_MS;
+          return diff <= 14;
+        })
+        .sort((a, b) => txToDateTs(b) - txToDateTs(a))
+        .slice(0, 6);
     }
 
     function renderSyncInboxModal() {
@@ -6492,13 +6755,84 @@
         return;
       }
 
-      listEl.innerHTML = items.map(item => {
+      const clusters = detectSharedClusters(items);
+      const clustersHtml = clusters.map(c => {
+        if (c.kind === 'matched_expense') {
+          return `
+            <div class="rounded-2xl bg-[#F0FDFA] border border-[#99F6E4] p-3.5 space-y-2.5">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-forest">
+                    <i data-lucide="users" class="w-3 h-3"></i>
+                    <span>Posible cuenta compartida</span>
+                  </span>
+                  <p class="text-[13px] font-bold text-ink mt-0.5 truncate">${escapeHTML(c.expense.title)}</p>
+                  <p class="text-[11px] text-stone tabular-nums">
+                    Pagaste ${formatARS(c.totalBill)} · Te transfirieron ${formatARS(c.reimbursed)} (${c.incomes.length} ${c.incomes.length === 1 ? 'pers.' : 'pers.'})
+                  </p>
+                </div>
+                <div class="text-right shrink-0">
+                  <span class="block text-[9.5px] font-semibold uppercase text-stone">Tu parte</span>
+                  <span class="font-display font-bold text-[15px] text-forest tabular-nums">${formatARS(c.myShare)}</span>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" data-cluster-confirm="${escapeHTML(c.key)}" class="flex-1 py-2 px-3 rounded-xl bg-forest hover:bg-[#0D5E58] text-white text-[11.5px] font-semibold transition-colors inline-flex items-center justify-center gap-1.5">
+                  <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                  <span>Confirmar compartido</span>
+                </button>
+                <button type="button" data-cluster-ignore="${escapeHTML(c.key)}" class="py-2 px-3 rounded-xl bg-surface border border-hairline text-stone hover:text-ink text-[11.5px] font-semibold transition-colors">
+                  Ignorar
+                </button>
+              </div>
+            </div>
+          `;
+        }
+
+        // Multiple identical transfers without a matched expense yet (e.g. paid by credit card)
+        const recentForMulti = getRecentCandidateExpensesForLink(c.incomes[0]);
+        return `
+          <div class="rounded-2xl bg-[#F0FDFA] border border-[#99F6E4] p-3.5 space-y-2.5">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-forest">
+                  <i data-lucide="users" class="w-3 h-3"></i>
+                  <span>${c.incomes.length} transferencias iguales</span>
+                </span>
+                <p class="text-[12.5px] font-bold text-ink mt-0.5 tabular-nums">
+                  Te transfirieron ${c.incomes.length} × ${formatARS(c.perPerson)} (${formatARS(c.reimbursed)})
+                </p>
+                <p class="text-[11px] text-stone">¿Pagaste vos una cuenta compartida? Elegí el gasto o descartá la sugerencia.</p>
+              </div>
+              <button type="button" data-cluster-ignore="${escapeHTML(c.key)}" aria-label="Ignorar" class="w-7 h-7 rounded-full bg-surface border border-hairline flex items-center justify-center text-stone hover:text-ink shrink-0">
+                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+            ${recentForMulti.length > 0 ? `
+              <div class="space-y-1">
+                ${recentForMulti.slice(0, 3).map(tx => `
+                  <button type="button" data-cluster-link-tx="${escapeHTML(tx.id)}" data-cluster-key="${escapeHTML(c.key)}" class="w-full px-3 py-2 rounded-xl bg-surface border border-hairline hover:border-forest text-left flex items-center justify-between gap-2 transition-colors">
+                    <span class="text-[11.5px] font-semibold text-ink truncate">${escapeHTML(tx.title)}</span>
+                    <span class="text-[11px] font-bold text-stone tabular-nums shrink-0">${formatARS(tx.amount)}</span>
+                  </button>
+                `).join('')}
+              </div>
+            ` : `
+              <p class="text-[11px] text-stone italic">Cargá primero el gasto (ej. de tu tarjeta) y volvé acá para vincularlas en un toque.</p>
+            `}
+          </div>
+        `;
+      }).join('');
+
+      const itemsHtml = items.map(item => {
         const isIngreso = item.type === 'ingreso';
         const { monthKey, day } = parseSyncItemDate(item.date);
         const catId = isIngreso ? 'ingresos' : (detectCategoryFromTitle(item.title || '') || getCategories()[0]?.id || 'otros');
         const catObj = isIngreso ? INGRESO_CATEGORY : getCategoryById(catId);
         const payId = resolvePaymentMethodForSyncItem(item);
         const payLabel = getPaymentLabel(payId);
+        const isLinking = state.sync.linkingExternalId === item.externalId;
+        const linkCandidates = isLinking ? getRecentCandidateExpensesForLink(item) : [];
 
         return `
           <div class="rounded-2xl bg-paper border border-hairline p-3.5 space-y-2.5">
@@ -6529,7 +6863,13 @@
                 <i data-lucide="check" class="w-3.5 h-3.5"></i>
                 <span>Cargar</span>
               </button>
-              <button type="button" data-sync-edit="${escapeHTML(item.externalId)}" class="py-2 px-3 rounded-xl bg-surface border border-hairline hover:border-ink/30 text-ink text-[11.5px] font-semibold transition-colors inline-flex items-center justify-center gap-1">
+              ${isIngreso ? `
+                <button type="button" data-sync-toggle-link="${escapeHTML(item.externalId)}" class="py-2 px-2.5 rounded-xl ${isLinking ? 'bg-[#ECFDF5] border-[#A7F3D0] text-forest' : 'bg-surface border-hairline text-ink hover:border-ink/30'} border text-[11px] font-semibold transition-colors inline-flex items-center justify-center gap-1">
+                  <i data-lucide="users" class="w-3 h-3"></i>
+                  <span>Compartido</span>
+                </button>
+              ` : ''}
+              <button type="button" data-sync-edit="${escapeHTML(item.externalId)}" class="py-2 px-2.5 rounded-xl bg-surface border border-hairline hover:border-ink/30 text-ink text-[11.5px] font-semibold transition-colors inline-flex items-center justify-center gap-1">
                 <i data-lucide="pencil" class="w-3 h-3 text-stone"></i>
                 <span>Editar</span>
               </button>
@@ -6537,10 +6877,68 @@
                 <i data-lucide="x" class="w-3.5 h-3.5"></i>
               </button>
             </div>
+
+            ${isLinking ? `
+              <div class="pt-2 border-t border-hairline space-y-1.5">
+                <p class="text-[10.5px] font-semibold text-stone">¿A qué gasto corresponde esta transferencia?</p>
+                ${linkCandidates.length > 0 ? linkCandidates.map(tx => `
+                  <button type="button" data-sync-link-tx="${escapeHTML(tx.id)}" data-sync-link-ext="${escapeHTML(item.externalId)}" class="w-full px-3 py-2 rounded-xl bg-surface border border-hairline hover:border-forest text-left flex items-center justify-between gap-2 transition-colors">
+                    <div class="min-w-0">
+                      <p class="text-[11.5px] font-semibold text-ink truncate">${escapeHTML(tx.title)}</p>
+                      <p class="text-[10px] text-stone tabular-nums">${getTxSpendingDay(tx)} ${escapeHTML(formatMonthShort(getTxAnalisisMonth(tx)))}</p>
+                    </div>
+                    <span class="text-[11.5px] font-bold text-ink tabular-nums shrink-0">${formatARS(tx.amount)}</span>
+                  </button>
+                `).join('') : `
+                  <p class="text-[11px] text-stone italic">No hay gastos recientes de al menos ${formatARS(item.amount)}.</p>
+                `}
+              </div>
+            ` : ''}
           </div>
         `;
       }).join('');
 
+      listEl.innerHTML = clustersHtml + itemsHtml;
+
+      listEl.querySelectorAll('[data-cluster-confirm]').forEach(btn => {
+        btn.addEventListener('click', () => confirmSharedCluster(btn.dataset.clusterConfirm));
+      });
+      listEl.querySelectorAll('[data-cluster-ignore]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.sync.ignoredClusterKeys.add(btn.dataset.clusterIgnore);
+          renderSyncInboxModal();
+        });
+      });
+      listEl.querySelectorAll('[data-cluster-link-tx]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const cluster = detectSharedClusters(state.sync.items || []).find(c => c.key === btn.dataset.clusterKey);
+          if (!cluster) return;
+          const res = attachReimbursementsToExistingTx(btn.dataset.clusterLinkTx, cluster.incomes);
+          if (!res) return;
+          renderApp();
+          renderSyncInboxModal();
+          showToast(`Vinculado como compartido · Tu parte: ${formatARS(res.myShare)}`);
+        });
+      });
+      listEl.querySelectorAll('[data-sync-toggle-link]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.syncToggleLink;
+          state.sync.linkingExternalId = state.sync.linkingExternalId === id ? null : id;
+          renderSyncInboxModal();
+        });
+      });
+      listEl.querySelectorAll('[data-sync-link-tx]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const inc = (state.sync.items || []).find(i => i.externalId === btn.dataset.syncLinkExt);
+          if (!inc) return;
+          const res = attachReimbursementsToExistingTx(btn.dataset.syncLinkTx, [inc]);
+          if (!res) return;
+          state.sync.linkingExternalId = null;
+          renderApp();
+          renderSyncInboxModal();
+          showToast(`Vinculado a ${res.tx.title} · Tu parte: ${formatARS(res.myShare)}`);
+        });
+      });
       listEl.querySelectorAll('[data-sync-approve]').forEach(btn => {
         btn.addEventListener('click', () => approveSyncItemQuick(btn.dataset.syncApprove));
       });
