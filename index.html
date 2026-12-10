@@ -644,7 +644,7 @@
     </div>
 
     <!-- =================================================================== -->
-    <!-- MODAL 3: CICLOS, MIS TARJETAS, PRESUPUESTO Y DATOS                  -->
+    <!-- MODAL 3: CICLOS, MIS TARJETAS, CATEGORÍAS Y DATOS                   -->
     <!-- =================================================================== -->
     <div id="settings-modal" class="sheet-closed pointer-events-none absolute inset-0 z-50 flex flex-col justify-end" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
       <div data-close-modal="settings-modal" class="sheet-backdrop absolute inset-0 bg-ink/35"></div>
@@ -655,7 +655,7 @@
         <div class="flex items-center justify-between">
           <div>
             <h2 id="settings-modal-title" class="font-display font-bold text-[16px] text-ink">Ciclos y tarjetas</h2>
-            <p class="text-[11px] text-stone">Administrá tus tarjetas, presupuesto y datos</p>
+            <p class="text-[11px] text-stone">Administrá tus tarjetas, categorías y datos</p>
           </div>
           <button type="button" data-close-modal="settings-modal" aria-label="Cerrar" class="w-8 h-8 rounded-full bg-paper border border-hairline flex items-center justify-center text-stone hover:text-ink">
             <i data-lucide="x" class="w-4 h-4"></i>
@@ -731,7 +731,10 @@
         <!-- Mis Categorías (Dynamic CRUD) -->
         <div class="border-t border-hairline pt-4 space-y-2.5">
           <div class="flex items-center justify-between">
-            <h3 class="text-[11px] font-bold uppercase tracking-wider text-stone">Mis categorías</h3>
+            <div>
+              <h3 class="text-[11px] font-bold uppercase tracking-wider text-stone">Mis categorías</h3>
+              <p class="text-[10.5px] text-stone/85">Arrastrá desde los puntos para cambiar el orden</p>
+            </div>
             <button id="btn-add-category" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slatecta hover:bg-ink text-white text-[11px] font-semibold transition-all">
               <i data-lucide="plus" class="w-3 h-3"></i>
               <span>Agregar categoría</span>
@@ -810,22 +813,6 @@
             </div>
           </div>
         </div>
-
-        <!-- Monthly Budget Form -->
-        <form id="settings-form" class="border-t border-hairline pt-4 space-y-3">
-          <div>
-            <label for="set-budget" class="block text-[11px] font-bold uppercase tracking-wider text-stone mb-1.5">Presupuesto mensual objetivo (ARS)</label>
-            <div class="flex items-center gap-2">
-              <div class="relative flex-1">
-                <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-stone">$</span>
-                <input id="set-budget" type="number" min="1000" step="1000" class="w-full bg-paper border border-hairline rounded-xl pl-8 pr-3.5 py-2.5 text-sm font-bold text-ink tabular-nums focus:outline-none focus:border-ink/40" />
-              </div>
-              <button type="submit" class="px-4 py-2.5 rounded-xl bg-slatecta hover:bg-ink text-white font-display font-bold text-xs tracking-tight transition-all shrink-0">
-                Guardar
-              </button>
-            </div>
-          </div>
-        </form>
 
         <!-- Mercado Pago Sync Section -->
         <div class="border-t border-hairline pt-4 space-y-2.5">
@@ -1239,6 +1226,7 @@
         tag: null,                  // null or normalized tag string
       },
       cuotasSelectedOffset: 0,      // Selected bar offset (0..5) in Cuotas 6-month chart
+      cuotasCardFilter: 'all',      // 'all' | <card.id> in Cuotas view
       analisis: {
         period: 'mes',              // 'dia' | 'mes' | '3m' | 'anio' | 'rango'
         day: 18,                    // Active day for 'dia' mode
@@ -1860,6 +1848,10 @@
         .sort((a, b) => (b.day - a.day) || b.id.localeCompare(a.id));
     }
 
+    function isRecurringInstallment(tx) {
+      return Boolean(tx && tx.type === 'gasto' && (Number(tx.installments) || 1) > 1 && (Number(tx.currentInstallment) || 1) > 1);
+    }
+
     function getMonthConsumptionTransactions(monthKey) {
       return state.data.transactions
         .filter(t => getTxAnalisisMonth(t) === monthKey)
@@ -2149,6 +2141,10 @@
       const gastosTarjetaNeto = gastosTarjetaBruto - totalRefunds;
       const totalGastos = gastosContado + gastosTarjetaNeto;
 
+      const prevCuotasTxs = tarjetaGastosTxs.filter(t => isRecurringInstallment(t));
+      const prevCuotasTotal = prevCuotasTxs.reduce((acc, t) => acc + getMyExpenseAmount(t), 0);
+      const newCardGastosCount = tarjetaGastosTxs.length - prevCuotasTxs.length;
+
       // Month-over-month delta badge (consumption-month model matching Análisis)
       const prevMonthKey = addMonths(monthKey, -1);
       const prevShort = formatMonthShort(prevMonthKey);
@@ -2158,7 +2154,7 @@
 
       const shortM = formatMonthShort(monthKey);
 
-      const recentItems = consumptionTxs.slice(0, 5);
+      const recentItems = consumptionTxs.filter(t => !isRecurringInstallment(t)).slice(0, 5);
 
       // Open shared bills ("Por cobrar · Compartidos")
       const openSplits = getOpenSharedTransactions();
@@ -2188,25 +2184,54 @@
           </div>
         ` : ''}
 
-        ${state.sync.items.length > 0 ? `
-          <!-- Pending Mercado Pago Inbox Banner -->
-          <div class="bg-surface border border-[#A7F3D0] rounded-2xl px-3.5 py-3 shadow-card-soft flex items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <div class="w-8 h-8 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0]/80 flex items-center justify-center text-forest shrink-0">
-                <i data-lucide="inbox" class="w-4 h-4"></i>
+        ${isSyncConfigured() ? (() => {
+          const syncCfg = getSyncSettings();
+          const lastAt = syncCfg.lastSyncAt ? new Date(syncCfg.lastSyncAt) : null;
+          const lastLabel = lastAt && !Number.isNaN(lastAt.getTime())
+            ? `Últ. sync ${String(lastAt.getHours()).padStart(2, '0')}:${String(lastAt.getMinutes()).padStart(2, '0')}`
+            : 'Conectado';
+          const isSyncing = Boolean(state.sync.loading);
+          if (state.sync.items.length > 0) {
+            return `
+              <!-- Pending Mercado Pago Inbox Banner + Sync Button -->
+              <div class="bg-surface border border-[#A7F3D0] rounded-2xl px-3.5 py-3 shadow-card-soft flex items-center justify-between gap-2.5">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <div class="w-8 h-8 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0]/80 flex items-center justify-center text-forest shrink-0">
+                    <i data-lucide="inbox" class="w-4 h-4"></i>
+                  </div>
+                  <div class="min-w-0">
+                    <p class="text-[12.5px] font-bold text-ink truncate tabular-nums">
+                      ${state.sync.items.length} ${state.sync.items.length === 1 ? 'movimiento pendiente' : 'movimientos pendientes'}
+                    </p>
+                    <p class="text-[11px] text-stone truncate">Mercado Pago · ${escapeHTML(lastLabel)}</p>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" data-home-sync-now="1" ${isSyncing ? 'disabled' : ''} aria-label="Sincronizar Mercado Pago" class="w-8 h-8 rounded-full bg-paper border border-hairline hover:border-ink/30 flex items-center justify-center text-forest transition-colors disabled:opacity-60">
+                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}"></i>
+                  </button>
+                  <button type="button" data-open-sync-inbox="1" class="px-3 py-1.5 rounded-full bg-slatecta hover:bg-ink text-[11.5px] font-semibold text-white transition-colors">
+                    Revisar
+                  </button>
+                </div>
               </div>
-              <div class="min-w-0">
-                <p class="text-[12.5px] font-bold text-ink truncate tabular-nums">
-                  ${state.sync.items.length} ${state.sync.items.length === 1 ? 'movimiento pendiente' : 'movimientos pendientes'}
-                </p>
-                <p class="text-[11px] text-stone truncate">Mercado Pago · Elegí cuáles cargar</p>
+            `;
+          }
+          return `
+            <!-- Compact Mercado Pago Sync Bar -->
+            <div class="bg-surface border border-hairline rounded-2xl px-3.5 py-2.5 shadow-card-soft flex items-center justify-between gap-2.5">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-2 h-2 rounded-full bg-forest shrink-0"></span>
+                <span class="text-[11.5px] font-semibold text-ink truncate">Mercado Pago</span>
+                <span class="text-[11px] text-stone truncate tabular-nums">· ${escapeHTML(lastLabel)}</span>
               </div>
+              <button type="button" data-home-sync-now="1" ${isSyncing ? 'disabled' : ''} class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-paper border border-hairline hover:border-ink/30 text-[11px] font-semibold text-ink transition-colors shrink-0 disabled:opacity-60">
+                <i data-lucide="refresh-cw" class="w-3 h-3 text-forest ${isSyncing ? 'animate-spin' : ''}"></i>
+                <span>${isSyncing ? 'Sincronizando...' : 'Sincronizar'}</span>
+              </button>
             </div>
-            <button type="button" data-open-sync-inbox="1" class="px-3 py-1.5 rounded-full bg-slatecta hover:bg-ink text-[11.5px] font-semibold text-white transition-colors shrink-0">
-              Revisar
-            </button>
-          </div>
-        ` : ''}
+          `;
+        })() : ''}
 
         <!-- 1. HERO CARD: Gastos del mes + Contado vs Tarjetas + Curva Acumulada (comparativa opt-in) -->
         <section class="bg-surface rounded-[24px] border border-hairline p-5 shadow-card-soft">
@@ -2245,10 +2270,26 @@
               </div>
               <div class="font-display font-bold text-[16px] ${gastosTarjetaNeto < 0 ? 'text-forest' : 'text-ink'} tabular-nums">${formatARS(gastosTarjetaNeto)}</div>
               <div class="text-[10.5px] text-stone font-medium mt-0.5 tabular-nums">
-                ${tarjetaGastosTxs.length} ${tarjetaGastosTxs.length === 1 ? 'consumo' : 'consumos'}${totalRefunds > 0 ? ` · <span class="text-forest font-semibold">-${formatCompactARS(totalRefunds)}</span>` : ''}
+                ${newCardGastosCount} ${newCardGastosCount === 1 ? 'consumo' : 'consumos'}${prevCuotasTxs.length > 0 ? ` · ${prevCuotasTxs.length} ${prevCuotasTxs.length === 1 ? 'cuota ant.' : 'cuotas ant.'}` : ''}${totalRefunds > 0 ? ` · <span class="text-forest font-semibold">-${formatCompactARS(totalRefunds)}</span>` : ''}
               </div>
             </div>
           </div>
+
+          ${prevCuotasTxs.length > 0 ? `
+            <!-- Previous-months installments transparency link -->
+            <button type="button" data-go-cuotas="1" class="w-full mb-4 px-3 py-2 rounded-2xl bg-[#FFF7ED]/70 border border-[#FED7AA] hover:border-terracotta/50 flex items-center justify-between gap-2 text-left transition-colors">
+              <div class="flex items-center gap-2 min-w-0">
+                <i data-lucide="layers" class="w-3.5 h-3.5 text-terracotta shrink-0"></i>
+                <span class="text-[11px] text-ink truncate tabular-nums">
+                  Incluye <strong>${prevCuotasTxs.length} ${prevCuotasTxs.length === 1 ? 'cuota anterior' : 'cuotas anteriores'}</strong> · <strong>${formatARS(prevCuotasTotal)}</strong>
+                </span>
+              </div>
+              <span class="inline-flex items-center gap-0.5 text-[11px] font-semibold text-terracotta shrink-0">
+                <span>Cuotas</span>
+                <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+              </span>
+            </button>
+          ` : ''}
 
           <!-- Cumulative Monthly Consumption Curve (Day-by-day + Y-axis + Ambos/Contado/Tarjeta + card closing line) -->
           <div class="space-y-2.5">
@@ -2517,7 +2558,7 @@
                   ${!useCardBankMode && isSharedExpense ? `<span class="text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-paper text-stone border border-hairline tabular-nums">Tu parte (de ${formatCompactARS(splitMetrics.totalBill)})</span>` : ''}
                   ${tx.isFixed ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#F0FDFA] text-forest border border-[#CCFBF1]">Fijo</span>` : ''}
                   ${isCardRefund ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#ECFDF5] text-forest border border-[#A7F3D0]">Devolución</span>` : ''}
-                  ${hasInstallments ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#FFF7ED] text-terracotta border border-[#FED7AA] tabular-nums">Cuota ${tx.currentInstallment}/${tx.installments}</span>` : ''}
+                  ${hasInstallments ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#FFF7ED] text-terracotta border border-[#FED7AA] tabular-nums">Cuota ${tx.currentInstallment}/${tx.installments} · Total ${formatCompactARS(displayAmount * tx.installments)}</span>` : ''}
                   ${postCloseHint ? `<span class="text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-paper text-stone border border-hairline tabular-nums">${postCloseHint}</span>` : ''}
                   ${tags.map(tg => `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-paper text-stone border border-hairline">#${escapeHTML(tg)}</span>`).join('')}
                 </div>
@@ -2577,7 +2618,7 @@
     function renderMovimientosView() {
       const monthKey = getSelectedMonthKey();
       const q = state.filters.search.trim().toLowerCase();
-      const sourceTxs = getMonthConsumptionTransactions(monthKey);
+      const sourceTxs = getMonthConsumptionTransactions(monthKey).filter(t => !isRecurringInstallment(t));
 
       const filtered = sourceTxs.filter(tx => {
         if (state.filters.type !== 'all' && tx.type !== state.filters.type) return false;
@@ -2752,9 +2793,17 @@
 
     function renderCuotasView() {
       const monthKey = getSelectedMonthKey();
+      const cards = getCards();
+      const activeCardFilter = state.cuotasCardFilter !== 'all' && cards.some(c => c.id === state.cuotasCardFilter)
+        ? state.cuotasCardFilter
+        : 'all';
+      if (state.cuotasCardFilter !== activeCardFilter) state.cuotasCardFilter = activeCardFilter;
+      const filteredCardObj = activeCardFilter === 'all' ? null : getCardById(activeCardFilter);
+      const cardIdOrNull = activeCardFilter === 'all' ? null : activeCardFilter;
+
       const proj6 = [0, 1, 2, 3, 4, 5].map(offset => {
         const mk = addMonths(monthKey, offset);
-        const net = getCardCommitmentForMonth(mk);
+        const net = getCardCommitmentForMonth(mk, cardIdOrNull);
         return {
           offset,
           key: mk,
@@ -2769,13 +2818,16 @@
       const maxProj6 = Math.max(...proj6.map(p => p.barValue), 1);
 
       const inspectedMonthKey = activeBar.key;
-      const activeCardItems = state.data.transactions
-        .filter(t => t.month === inspectedMonthKey && t.paymentMethod !== 'contado')
+      const allMonthCardItems = state.data.transactions
+        .filter(t => t.month === inspectedMonthKey && t.paymentMethod !== 'contado');
+      const activeCardItems = allMonthCardItems
+        .filter(t => !cardIdOrNull || t.paymentMethod === cardIdOrNull)
         .sort((a, b) => (b.type === 'gasto' ? 1 : 0) - (a.type === 'gasto' ? 1 : 0) || (b.amount - a.amount));
 
-      const cuotasTotal = activeCardItems
-        .filter(t => t.type === 'gasto' && t.installments > 1)
-        .reduce((acc, t) => acc + t.amount, 0);
+      const installmentItems = activeCardItems.filter(t => t.type === 'gasto' && (t.installments || 1) > 1);
+      const onePayAndRefundItems = activeCardItems.filter(t => !(t.type === 'gasto' && (t.installments || 1) > 1));
+
+      const cuotasTotal = installmentItems.reduce((acc, t) => acc + t.amount, 0);
       const onePayTotal = activeCardItems
         .filter(t => t.type === 'gasto' && (t.installments || 1) === 1)
         .reduce((acc, t) => acc + t.amount, 0);
@@ -2784,24 +2836,52 @@
         .reduce((acc, t) => acc + t.amount, 0);
 
       const totalRemainingFuture = state.data.transactions
-        .filter(t => t.month >= inspectedMonthKey && t.paymentMethod !== 'contado')
+        .filter(t => t.month >= inspectedMonthKey && t.paymentMethod !== 'contado' && (!cardIdOrNull || t.paymentMethod === cardIdOrNull))
         .reduce((acc, t) => acc + (t.type === 'ingreso' ? -t.amount : t.amount), 0);
 
+      // Plans finishing in inspectedMonthKey -> monthly relief starting next month
+      const finishingTxs = installmentItems.filter(t => Number(t.currentInstallment) === Number(t.installments));
+      const freedNextMonth = finishingTxs.reduce((acc, t) => acc + t.amount, 0);
+      const nextMonthShort = formatMonthShort(addMonths(inspectedMonthKey, 1));
+
       // Dynamic card cycle subtotals for the inspected month (gastos - devoluciones, plus real share breakdown)
-      const cards = getCards();
+      const now = new Date();
+      const todayMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const todayDay = now.getDate();
+
       const cardCycles = cards.map(card => {
-        const cardTxs = activeCardItems.filter(t => t.paymentMethod === card.id);
+        const cardTxs = allMonthCardItems.filter(t => t.paymentMethod === card.id);
         const cycleTotal = cardTxs.reduce((acc, t) => acc + (t.type === 'ingreso' ? -t.amount : t.amount), 0);
         const myRealTotal = cardTxs.reduce((acc, t) => acc + (t.type === 'ingreso' ? -t.amount : getMyExpenseAmount(t)), 0);
-        return { ...card, cycleTotal, myRealTotal };
+        const cardCuotasCount = cardTxs.filter(t => t.type === 'gasto' && (t.installments || 1) > 1).length;
+        return { ...card, cycleTotal, myRealTotal, cardCuotasCount, count: cardTxs.length };
       });
 
+      const chipCls = (active) => active
+        ? 'bg-ink text-white border-ink'
+        : 'bg-surface text-stone border-hairline hover:text-ink hover:border-[#D4D4CC]';
+
       return `
+        ${cards.length > 1 ? `
+          <!-- Quick Card Filter Strip -->
+          <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <button type="button" data-cuota-card-filter="all" class="shrink-0 px-3 py-1.5 rounded-full border text-[11.5px] font-semibold transition-all ${chipCls(activeCardFilter === 'all')}">
+              Todas las tarjetas
+            </button>
+            ${cards.map(card => `
+              <button type="button" data-cuota-card-filter="${escapeHTML(card.id)}" class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[11.5px] font-semibold transition-all ${chipCls(activeCardFilter === card.id)}">
+                <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background-color: ${activeCardFilter === card.id ? '#FFFFFF' : card.color}"></span>
+                <span>${escapeHTML(card.name)}</span>
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+
         <!-- Header & Summary Hero -->
         <section class="bg-surface rounded-[24px] border border-hairline p-5 shadow-card-soft">
-          <div class="flex items-center justify-between mb-1">
-            <span class="text-[12px] font-medium text-stone">A pagar en tarjetas · ${escapeHTML(activeBar.label)}</span>
-            <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums">
+          <div class="flex items-center justify-between mb-1 gap-2">
+            <span class="text-[12px] font-medium text-stone truncate">A pagar en ${filteredCardObj ? escapeHTML(filteredCardObj.name) : 'tarjetas'} · ${escapeHTML(activeBar.label)}</span>
+            <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums shrink-0">
               ${activeCardItems.length} ${activeCardItems.length === 1 ? 'consumo' : 'consumos'}
             </span>
           </div>
@@ -2814,6 +2894,15 @@
           <p class="text-[11px] text-stone tabular-nums mt-0.5">
             Compromiso total pendiente (desde ${escapeHTML(activeBar.short)}): <strong class="text-ink">${formatARS(totalRemainingFuture)}</strong>
           </p>
+
+          ${finishingTxs.length > 0 ? `
+            <div class="mt-3 px-3 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center gap-2 text-[11px] text-forest">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5 shrink-0"></i>
+              <span class="tabular-nums">
+                Este mes ${finishingTxs.length === 1 ? 'termina 1 plan' : `terminan ${finishingTxs.length} planes`} · desde ${escapeHTML(nextMonthShort)} liberás <strong>${formatARS(freedNextMonth)}/mes</strong>
+              </span>
+            </div>
+          ` : ''}
 
           <!-- 6-Month Interactive Projection Bar Chart -->
           <div class="mt-5 pt-4 border-t border-hairline">
@@ -2844,7 +2933,7 @@
           <div class="flex items-center justify-between">
             <div>
               <h2 class="font-display font-bold text-[14px] text-ink tracking-tight">Ciclos de tarjetas</h2>
-              <p class="text-[11px] text-stone">Resumen de ${escapeHTML(activeBar.label)}</p>
+              <p class="text-[11px] text-stone">Resumen de ${escapeHTML(activeBar.label)} · Tocá para filtrar</p>
             </div>
             <button type="button" data-open-settings-inline="1" class="text-[11px] font-semibold text-forest hover:underline">
               Editar tarjetas
@@ -2860,20 +2949,33 @@
             <div class="grid grid-cols-2 gap-2.5">
               ${cardCycles.map(card => {
                 const isSettled = isCardCycleSettled(inspectedMonthKey, card.id);
+                const isSelectedCard = activeCardFilter === card.id;
                 const cKey = `${inspectedMonthKey}|${card.id}`;
                 const shareSub = formatCardShareSubline(card.cycleTotal, card.myRealTotal);
+                let cycleHint = `Cierra ${card.closeDay} · Vence ${card.dueDay}`;
+                if (inspectedMonthKey === todayMonthKey) {
+                  const daysToDue = card.dueDay - todayDay;
+                  const daysToClose = card.closeDay - todayDay;
+                  if (daysToDue > 0 && daysToDue <= 10 && !isSettled) {
+                    cycleHint = `Vence en ${daysToDue} ${daysToDue === 1 ? 'día' : 'días'} (día ${card.dueDay})`;
+                  } else if (daysToClose >= 0 && daysToClose <= 7) {
+                    cycleHint = daysToClose === 0 ? 'Cierra hoy' : `Cierra en ${daysToClose} ${daysToClose === 1 ? 'día' : 'días'}`;
+                  }
+                }
                 return `
-                  <div class="rounded-2xl bg-paper border border-hairline p-3 space-y-1.5">
-                    <div class="flex items-center justify-between gap-1.5">
-                      <div class="flex items-center gap-1.5 min-w-0">
-                        <span class="w-2 h-2 rounded-full shrink-0" style="background-color: ${card.color}"></span>
-                        <span class="text-xs font-bold text-ink truncate">${escapeHTML(card.name)}</span>
+                  <div class="rounded-2xl bg-paper border ${isSelectedCard ? 'border-ink ring-1 ring-ink/15' : 'border-hairline'} p-3 space-y-1.5 transition-all">
+                    <button type="button" data-cuota-card-filter="${isSelectedCard ? 'all' : escapeHTML(card.id)}" class="w-full text-left space-y-1">
+                      <div class="flex items-center justify-between gap-1.5">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                          <span class="w-2 h-2 rounded-full shrink-0" style="background-color: ${card.color}"></span>
+                          <span class="text-xs font-bold text-ink truncate">${escapeHTML(card.name)}</span>
+                        </div>
+                        ${card.last4 ? `<span class="text-[10px] text-stone tabular-nums shrink-0">·${escapeHTML(card.last4)}</span>` : ''}
                       </div>
-                      ${card.last4 ? `<span class="text-[10px] text-stone tabular-nums shrink-0">·${escapeHTML(card.last4)}</span>` : ''}
-                    </div>
-                    <div class="font-display font-bold text-[15px] ${card.cycleTotal < 0 ? 'text-forest' : 'text-ink'} tabular-nums">${formatARS(card.cycleTotal)}</div>
-                    ${shareSub ? `<div class="text-[10px] font-medium text-forest tabular-nums">${escapeHTML(shareSub)}</div>` : ''}
-                    <div class="text-[10.5px] text-stone tabular-nums">Cierra ${card.closeDay} · Vence ${card.dueDay}</div>
+                      <div class="font-display font-bold text-[15px] ${card.cycleTotal < 0 ? 'text-forest' : 'text-ink'} tabular-nums">${formatARS(card.cycleTotal)}</div>
+                      ${shareSub ? `<div class="text-[10px] font-medium text-forest tabular-nums">${escapeHTML(shareSub)}</div>` : ''}
+                      <div class="text-[10.5px] text-stone tabular-nums">${escapeHTML(cycleHint)}</div>
+                    </button>
                     ${card.cycleTotal !== 0 ? `
                       <button type="button" data-toggle-card-paid-cycle="${escapeHTML(cKey)}" class="w-full py-1 px-2 rounded-lg text-[10.5px] font-semibold border transition-colors ${isSettled ? 'bg-[#ECFDF5] border-[#A7F3D0] text-forest' : 'bg-surface border-hairline text-stone hover:text-ink'}">
                         ${isSettled ? 'Pagada ✓' : 'Ya lo pagué'}
@@ -2886,51 +2988,104 @@
           `}
         </section>
 
-        <!-- All Card Charges, Installments & Refunds in Selected Month -->
-        <section>
-          <div class="flex items-center justify-between px-1 mb-2.5">
-            <h2 class="font-display font-bold text-[14px] text-ink tracking-tight">Plan de pagos en ${escapeHTML(activeBar.short)}</h2>
-            <span class="text-[11px] text-stone">Tocá para editar o borrar</span>
-          </div>
-
-          ${activeCardItems.length === 0 ? `
-            <div class="bg-surface rounded-[22px] border border-dashed border-[#D6D6CF] p-7 text-center">
-              <p class="text-xs font-semibold text-ink">Sin consumos con tarjeta en ${escapeHTML(activeBar.label)}</p>
-              <p class="text-[11px] text-stone mt-1">¡Mes libre de pagos en tarjeta!</p>
-            </div>
-          ` : `
-            <div class="space-y-2.5">
-              ${activeCardItems.map(tx => {
-                const isRefund = tx.type === 'ingreso';
-                const hasInst = !isRefund && (tx.installments || 1) > 1;
-                const cat = getCategoryById(tx.category);
-                const postCloseHint = tx.purchaseMonth && tx.purchaseMonth !== tx.month
-                  ? ` · Compra ${tx.purchaseDay || tx.day} ${formatMonthShort(tx.purchaseMonth)}`
-                  : '';
-
-                if (isRefund) {
+        ${activeCardItems.length === 0 ? `
+          <section class="bg-surface rounded-[22px] border border-dashed border-[#D6D6CF] p-7 text-center">
+            <p class="text-xs font-semibold text-ink">Sin consumos con tarjeta en ${escapeHTML(activeBar.label)}</p>
+            <p class="text-[11px] text-stone mt-1">¡Mes libre de pagos en tarjeta!</p>
+          </section>
+        ` : `
+          <!-- Section 1: Active Installment Plans -->
+          ${installmentItems.length > 0 ? `
+            <section>
+              <div class="flex items-center justify-between px-1 mb-2.5">
+                <h2 class="font-display font-bold text-[14px] text-ink tracking-tight">Planes en cuotas (${installmentItems.length})</h2>
+                <span class="text-[11px] font-semibold text-terracotta tabular-nums">${formatARS(cuotasTotal)}/mes</span>
+              </div>
+              <div class="space-y-2.5">
+                ${installmentItems.map(tx => {
+                  const cat = getCategoryById(tx.category);
+                  const pct = Math.round((tx.currentInstallment / tx.installments) * 100);
+                  const remainingCount = tx.installments - tx.currentInstallment;
+                  const remainingAmount = tx.amount * (remainingCount + 1);
+                  const totalPurchase = tx.amount * tx.installments;
+                  const endMonthKey = addMonths(tx.month, remainingCount);
+                  const endMonthLabel = `${formatMonthShort(endMonthKey)} ${endMonthKey.slice(0, 4)}`;
+                  const purchaseHint = tx.purchaseMonth
+                    ? ` · Compra ${tx.purchaseDay || tx.day} ${formatMonthShort(tx.purchaseMonth)}`
+                    : '';
                   return `
-                    <button type="button" data-edit-tx="${tx.id}" class="w-full text-left bg-surface rounded-[20px] border border-[#A7F3D0] hover:border-forest p-4 shadow-card-soft transition-all">
-                      <div class="flex items-center justify-between gap-3">
+                    <button type="button" data-edit-tx="${tx.id}" class="w-full text-left bg-surface rounded-[20px] border border-hairline hover:border-[#D4D4CC] p-4 shadow-card-soft transition-all">
+                      <div class="flex items-start justify-between gap-3 mb-2.5">
                         <div class="flex items-center gap-2.5 min-w-0">
-                          <div class="w-9 h-9 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-forest flex items-center justify-center shrink-0">
-                            <i data-lucide="rotate-ccw" class="w-4 h-4 stroke-[1.9]"></i>
+                          <div class="w-9 h-9 rounded-xl bg-[#FFF7ED] border border-[#FED7AA] text-terracotta flex items-center justify-center shrink-0">
+                            <i data-lucide="${cat.icon}" class="w-4 h-4 stroke-[1.8]"></i>
                           </div>
                           <div class="min-w-0">
                             <p class="text-[13px] font-semibold text-ink truncate">${escapeHTML(tx.title)}</p>
-                            <p class="text-[11px] text-forest font-medium">${escapeHTML(getPaymentLabel(tx.paymentMethod, tx.paymentMethodName))} · Devolución${postCloseHint}</p>
+                            <p class="text-[11px] text-stone truncate">${escapeHTML(getPaymentLabel(tx.paymentMethod, tx.paymentMethodName))}${purchaseHint}</p>
                           </div>
                         </div>
                         <div class="text-right shrink-0">
-                          <div class="font-display font-bold text-[14px] text-forest tabular-nums">-${formatARS(tx.amount)}</div>
-                          <div class="text-[10.5px] text-stone">Descuenta del total</div>
+                          <div class="font-display font-bold text-[14px] text-ink tabular-nums">${formatARS(tx.amount)}<span class="text-[10px] font-normal text-stone">/mes</span></div>
+                          <div class="text-[10.5px] text-stone tabular-nums">Total ${formatCompactARS(totalPurchase)}</div>
                         </div>
+                      </div>
+                      <div class="flex items-center gap-2.5 mb-1.5">
+                        <div class="flex-1 h-1.5 rounded-full bg-paper overflow-hidden">
+                          <div class="h-full rounded-full ${remainingCount === 0 ? 'bg-forest' : 'bg-slatecta'} transition-all" style="width: ${pct}%"></div>
+                        </div>
+                        <span class="text-[10.5px] font-semibold ${remainingCount === 0 ? 'text-forest' : 'text-ink'} tabular-nums shrink-0">
+                          Cuota ${tx.currentInstallment}/${tx.installments}
+                        </span>
+                      </div>
+                      <div class="flex items-center justify-between text-[10.5px] text-stone tabular-nums">
+                        <span>${remainingCount === 0 ? '<strong class="text-forest">Última cuota</strong>' : `Termina en ${escapeHTML(endMonthLabel)}`}</span>
+                        <span>Resta ${formatARS(remainingAmount)}</span>
                       </div>
                     </button>
                   `;
-                }
+                }).join('')}
+              </div>
+            </section>
+          ` : ''}
 
-                if (!hasInst) {
+          <!-- Section 2: 1-Pago Charges & Card Refunds -->
+          ${onePayAndRefundItems.length > 0 ? `
+            <section>
+              <div class="flex items-center justify-between px-1 mb-2.5">
+                <h2 class="font-display font-bold text-[14px] text-ink tracking-tight">1 pago y devoluciones (${onePayAndRefundItems.length})</h2>
+                <span class="text-[11px] text-stone tabular-nums">${formatARS(onePayTotal - refundTotal)}</span>
+              </div>
+              <div class="space-y-2.5">
+                ${onePayAndRefundItems.map(tx => {
+                  const isRefund = tx.type === 'ingreso';
+                  const cat = getCategoryById(tx.category);
+                  const postCloseHint = tx.purchaseMonth && tx.purchaseMonth !== tx.month
+                    ? ` · Compra ${tx.purchaseDay || tx.day} ${formatMonthShort(tx.purchaseMonth)}`
+                    : '';
+
+                  if (isRefund) {
+                    return `
+                      <button type="button" data-edit-tx="${tx.id}" class="w-full text-left bg-surface rounded-[20px] border border-[#A7F3D0] hover:border-forest p-4 shadow-card-soft transition-all">
+                        <div class="flex items-center justify-between gap-3">
+                          <div class="flex items-center gap-2.5 min-w-0">
+                            <div class="w-9 h-9 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-forest flex items-center justify-center shrink-0">
+                              <i data-lucide="rotate-ccw" class="w-4 h-4 stroke-[1.9]"></i>
+                            </div>
+                            <div class="min-w-0">
+                              <p class="text-[13px] font-semibold text-ink truncate">${escapeHTML(tx.title)}</p>
+                              <p class="text-[11px] text-forest font-medium">${escapeHTML(getPaymentLabel(tx.paymentMethod, tx.paymentMethodName))} · Devolución${postCloseHint}</p>
+                            </div>
+                          </div>
+                          <div class="text-right shrink-0">
+                            <div class="font-display font-bold text-[14px] text-forest tabular-nums">-${formatARS(tx.amount)}</div>
+                            <div class="text-[10.5px] text-stone">Descuenta del total</div>
+                          </div>
+                        </div>
+                      </button>
+                    `;
+                  }
+
                   return `
                     <button type="button" data-edit-tx="${tx.id}" class="w-full text-left bg-surface rounded-[20px] border border-hairline hover:border-[#D4D4CC] p-4 shadow-card-soft transition-all">
                       <div class="flex items-center justify-between gap-3">
@@ -2950,42 +3105,11 @@
                       </div>
                     </button>
                   `;
-                }
-
-                const pct = Math.round((tx.currentInstallment / tx.installments) * 100);
-                const remainingCount = tx.installments - tx.currentInstallment;
-                const remainingAmount = tx.amount * (remainingCount + 1);
-                return `
-                  <button type="button" data-edit-tx="${tx.id}" class="w-full text-left bg-surface rounded-[20px] border border-hairline hover:border-[#D4D4CC] p-4 shadow-card-soft transition-all">
-                    <div class="flex items-start justify-between gap-3 mb-2.5">
-                      <div class="flex items-center gap-2.5 min-w-0">
-                        <div class="w-9 h-9 rounded-xl bg-[#FFF7ED] border border-[#FED7AA] text-terracotta flex items-center justify-center shrink-0">
-                          <i data-lucide="${cat.icon}" class="w-4 h-4 stroke-[1.8]"></i>
-                        </div>
-                        <div class="min-w-0">
-                          <p class="text-[13px] font-semibold text-ink truncate">${escapeHTML(tx.title)}</p>
-                          <p class="text-[11px] text-stone">${escapeHTML(getPaymentLabel(tx.paymentMethod, tx.paymentMethodName))} · Cuota ${tx.currentInstallment}/${tx.installments}${postCloseHint}</p>
-                        </div>
-                      </div>
-                      <div class="text-right shrink-0">
-                        <div class="font-display font-bold text-[14px] text-ink tabular-nums">${formatARS(tx.amount)}<span class="text-[10px] font-normal text-stone">/mes</span></div>
-                        <div class="text-[10.5px] text-stone tabular-nums">Resta ${formatARS(remainingAmount)}</div>
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-2.5">
-                      <div class="flex-1 h-1.5 rounded-full bg-paper overflow-hidden">
-                        <div class="h-full rounded-full bg-slatecta transition-all" style="width: ${pct}%"></div>
-                      </div>
-                      <span class="text-[10.5px] font-semibold text-stone tabular-nums shrink-0">
-                        ${remainingCount === 0 ? 'Última cuota' : `Restan ${remainingCount}`}
-                      </span>
-                    </div>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          `}
-        </section>
+                }).join('')}
+              </div>
+            </section>
+          ` : ''}
+        `}
       `;
     }
 
@@ -4118,6 +4242,12 @@
       document.querySelectorAll('[data-open-sync-inbox]').forEach(btn => {
         btn.addEventListener('click', () => openSyncInboxModal());
       });
+      document.querySelectorAll('[data-home-sync-now]').forEach(btn => {
+        btn.addEventListener('click', () => handleSyncNow(false));
+      });
+      document.querySelectorAll('[data-go-cuotas]').forEach(btn => {
+        btn.addEventListener('click', () => switchTab('cuotas'));
+      });
 
       // Toggle previous-month comparison curve on Home Hero
       document.querySelectorAll('[data-toggle-home-compare]').forEach(btn => {
@@ -4320,10 +4450,17 @@
         });
       }
 
-      // Cuotas: interactive 6-month bars
+      // Cuotas: interactive 6-month bars & card filter
       document.querySelectorAll('[data-cuota-bar]').forEach(btn => {
         btn.addEventListener('click', () => {
           state.cuotasSelectedOffset = Number(btn.dataset.cuotaBar);
+          renderApp();
+        });
+      });
+      document.querySelectorAll('[data-cuota-card-filter]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const next = btn.dataset.cuotaCardFilter || 'all';
+          state.cuotasCardFilter = next;
           renderApp();
         });
       });
@@ -5634,8 +5771,11 @@
       if (!container) return;
       const cats = getCategories();
       container.innerHTML = cats.map(cat => `
-        <div class="p-2.5 rounded-2xl bg-paper border border-hairline flex items-center justify-between gap-2.5">
-          <div class="flex items-center gap-2.5 min-w-0">
+        <div data-cat-row-id="${escapeHTML(cat.id)}" class="p-2.5 rounded-2xl bg-paper border border-hairline flex items-center justify-between gap-2.5 select-none transition-shadow">
+          <div class="flex items-center gap-2 min-w-0">
+            <button type="button" data-cat-drag-handle="1" aria-label="Arrastrar para reordenar ${escapeHTML(cat.name)}" style="touch-action: none" class="w-7 h-8 -ml-1 rounded-lg flex items-center justify-center text-stone/70 hover:text-ink cursor-grab active:cursor-grabbing shrink-0">
+              <i data-lucide="grip-vertical" class="w-4 h-4"></i>
+            </button>
             <div class="w-8 h-8 rounded-xl bg-surface border border-hairline flex items-center justify-center shrink-0" style="color: ${cat.color}">
               <i data-lucide="${cat.icon}" class="w-4 h-4 stroke-[1.9]"></i>
             </div>
@@ -5653,7 +5793,87 @@
       container.querySelectorAll('[data-edit-cat-id]').forEach(btn => {
         btn.addEventListener('click', () => openCategoryEditor(btn.dataset.editCatId));
       });
+      attachCategoryDragAndDrop(container);
       lucide.createIcons();
+    }
+
+    function attachCategoryDragAndDrop(container) {
+      if (!container) return;
+      container.querySelectorAll('[data-cat-drag-handle]').forEach(handle => {
+        handle.addEventListener('pointerdown', (e) => {
+          if (e.button !== undefined && e.button !== 0) return;
+          const row = handle.closest('[data-cat-row-id]');
+          if (!row) return;
+          e.preventDefault();
+
+          const initialOrder = Array.from(container.querySelectorAll('[data-cat-row-id]')).map(el => el.dataset.catRowId);
+          const pointerId = e.pointerId;
+          let startY = e.clientY;
+
+          try { handle.setPointerCapture(pointerId); } catch (err) {}
+          row.classList.add('relative', 'z-20', 'bg-surface', 'shadow-lg', 'ring-2', 'ring-forest/40', 'opacity-95');
+
+          const onPointerMove = (moveEvent) => {
+            if (moveEvent.pointerId !== pointerId) return;
+            moveEvent.preventDefault();
+            const dy = moveEvent.clientY - startY;
+            row.style.transform = `translate3d(0, ${dy}px, 0)`;
+
+            const siblings = Array.from(container.querySelectorAll('[data-cat-row-id]')).filter(el => el !== row);
+            for (const sib of siblings) {
+              const rect = sib.getBoundingClientRect();
+              const midY = rect.top + rect.height / 2;
+              const rowIdx = Array.prototype.indexOf.call(container.children, row);
+              const sibIdx = Array.prototype.indexOf.call(container.children, sib);
+
+              if (sibIdx > rowIdx && moveEvent.clientY > midY) {
+                const prevTop = row.getBoundingClientRect().top;
+                sib.after(row);
+                const newTop = row.getBoundingClientRect().top;
+                startY += (newTop - prevTop);
+                row.style.transform = `translate3d(0, ${moveEvent.clientY - startY}px, 0)`;
+                break;
+              } else if (sibIdx < rowIdx && moveEvent.clientY < midY) {
+                const prevTop = row.getBoundingClientRect().top;
+                sib.before(row);
+                const newTop = row.getBoundingClientRect().top;
+                startY += (newTop - prevTop);
+                row.style.transform = `translate3d(0, ${moveEvent.clientY - startY}px, 0)`;
+                break;
+              }
+            }
+          };
+
+          const finishDrag = (endEvent) => {
+            if (endEvent && endEvent.pointerId !== pointerId) return;
+            try { handle.releasePointerCapture(pointerId); } catch (err) {}
+            handle.removeEventListener('pointermove', onPointerMove);
+            handle.removeEventListener('pointerup', finishDrag);
+            handle.removeEventListener('pointercancel', finishDrag);
+
+            row.style.transform = '';
+            row.classList.remove('relative', 'z-20', 'bg-surface', 'shadow-lg', 'ring-2', 'ring-forest/40', 'opacity-95');
+
+            const newOrder = Array.from(container.querySelectorAll('[data-cat-row-id]')).map(el => el.dataset.catRowId);
+            const changed = newOrder.some((id, idx) => id !== initialOrder[idx]);
+            if (changed) {
+              const byId = new Map(state.data.categories.map(c => [c.id, c]));
+              const reordered = newOrder.map(id => byId.get(id)).filter(Boolean);
+              state.data.categories.forEach(c => {
+                if (!reordered.includes(c)) reordered.push(c);
+              });
+              state.data.categories = reordered;
+              saveState();
+              renderApp();
+              showToast('Orden de categorías actualizado');
+            }
+          };
+
+          handle.addEventListener('pointermove', onPointerMove);
+          handle.addEventListener('pointerup', finishDrag);
+          handle.addEventListener('pointercancel', finishDrag);
+        });
+      });
     }
 
     function renderCatIconGrid() {
@@ -5843,7 +6063,6 @@
     }
 
     function openSettingsModal() {
-      document.getElementById('set-budget').value = state.data.settings.monthlyBudget;
       closeCardEditor();
       closeCategoryEditor();
       renderSettingsCardsList();
@@ -5852,15 +6071,6 @@
       renderSettingsSyncSection();
       openModalById('settings-modal');
       lucide.createIcons();
-    }
-
-    function handleSettingsSubmit(e) {
-      e.preventDefault();
-      state.data.settings.monthlyBudget = Math.max(1000, Math.round(parseFloat(document.getElementById('set-budget').value) || 950000));
-      saveState();
-      closeModalById('settings-modal');
-      renderApp();
-      showToast('Presupuesto actualizado');
     }
 
     // =========================================================================
@@ -6321,6 +6531,7 @@
       if (!isSyncConfigured() || state.sync.loading) return null;
       state.sync.loading = true;
       state.sync.error = null;
+      if (!silent && state.activeTab === 'inicio') renderApp();
       try {
         const action = triggerSyncNow ? 'syncNow' : 'list';
         const res = await fetch(buildSyncEndpointUrl(action), { cache: 'no-store' });
@@ -6346,6 +6557,7 @@
         return null;
       } finally {
         state.sync.loading = false;
+        if (state.activeTab === 'inicio') renderApp();
       }
     }
 
@@ -7483,7 +7695,6 @@
       });
 
       document.getElementById('btn-refresh-fx').addEventListener('click', () => fetchLiveFxRates(false));
-      document.getElementById('settings-form').addEventListener('submit', handleSettingsSubmit);
 
       document.getElementById('btn-export-json').addEventListener('click', () => {
         try {

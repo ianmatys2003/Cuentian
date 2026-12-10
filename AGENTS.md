@@ -12,7 +12,7 @@
 
 - `index.html` — Complete self-contained SPA (HTML + Tailwind CSS CDN + Lucide Icons CDN + Vanilla JS).
 - `manifest.json` — Standalone PWA manifest (`Cuentian`, `#F6F6F3` theme/background, **PNG icons only** — no SVG in `icons[]` so iOS Safari never falls back to a generic letter).
-- `sw.js` — Auto-updating Service Worker (**network-first** with `cache: 'no-store'` for HTML/navigation and `updateViaCache: 'none'` registration so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v26`).
+- `sw.js` — Auto-updating Service Worker (**network-first** with `cache: 'no-store'` for HTML/navigation and `updateViaCache: 'none'` registration so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v27`).
 - `integrations/mp-sync-apps-script.js` — Self-contained Google Apps Script bridge template (bound to a private Google Sheet `Pendientes`) that schedules Mercado Pago `release_report` CSV generation, collapses multi-leg `SOURCE_ID` rows, enriches titles via `/v1/payments/{id}`, and exposes a `SYNC_SECRET`-protected `doGet` Web App (`ping`, `list`, `mark`, `syncNow`) consumed by Cuentian without CORS preflight.
 - `apple-touch-icon.png` (180×180), `icon-180.png` (180×180), `icon-192.png` (192×192), `icon-512.png` (512×512) — Opaque 24-bit RGB PNG icons (Concept 1: deep forest emerald background, 3D frosted porcelain/emerald `C` ribbon cradling a brushed champagne-gold coin with ascending bars). Linked in `<head>` with clean relative paths (`./apple-touch-icon.png`, `./icon-192.png`, no query strings) so they resolve on both root hosts and subpath hosts like GitHub Pages.
 - `icon.svg` — Vector source mark (kept in repo, intentionally excluded from `manifest.json`).
@@ -66,7 +66,7 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
     { id: 'visa', name: 'Visa Galicia', bank: 'Galicia', last4: '4829', closeDay: 24, dueDay: 5, color: '#0F766E' }
   ],
   categories: [
-    // Dynamic user-editable expense categories (CRUD in Ciclos y tarjetas)
+    // Dynamic user-editable expense categories (CRUD + pointer drag-and-drop reorder in Ciclos y tarjetas)
     { id: 'comida', name: 'Comida', icon: 'utensils', color: '#0F766E' }
   ],
   contacts: ['Sofi', 'Mati', 'Lucas'], // Reusable people names for shared expenses
@@ -139,7 +139,10 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
      - `postClosing = purchaseDay > card.closeDay ? 1 : 0`.
      - `billingOffset = dueInNextMonth + postClosing` (`0`, `1`, or `2` months).
      - `paidCardCycles` (`Ya lo pagué` / `Pagada ✓`) is purely a bank-settlement status toggle and never hides or defers transactions out of consumption or statement totals.
-2. **1-Pago Card Charges in `Cuotas`**: Both 1-pago card charges and multi-installment plans appear in the `Cuotas` tab and card commitment projections (`getCardCommitmentForMonth`).
+2. **Installment Visibility (`Movimientos` vs `Inicio` vs `Cuotas` vs `Análisis`)**:
+   - Purchases in installments appear in `Movimientos` and `Inicio → Últimos movimientos` **only on their purchase month** (`currentInstallment === 1`, displaying the monthly cuota amount with `Cuota 1/N · Total $X` in the badge). Subsequent monthly cuotas (`currentInstallment > 1`, `isRecurringInstallment(tx)`) are hidden from `Movimientos` and `Últimos movimientos` so they don't clutter daily activity.
+   - `Inicio` (`Gastos del mes`) and `Análisis` still include all active cuotas of the month so totals match 1:1; when previous-month cuotas are active, `Inicio` shows an explicit clickable transparency bar (`Incluye X cuotas anteriores · $Y → Cuotas ›`) right inside the Hero card.
+   - The `Cuotas` tab is the dedicated card/installment hub: quick card filter strip (`Todas` | per-card) + interactive `Ciclos de tarjetas` cards (with days-to-close/due hints), 6-month projection, "Alivio del próximo mes" callout when plans finish (`currentInstallment === installments`), and separated **`Planes en cuotas`** (progress bar, total compra, end month, remaining balance) vs **`1 pago y devoluciones`** sections.
 3. **Card Refunds (`Devolución`)**: A movement with `type === 'ingreso'` and `paymentMethod !== 'contado'` represents a credit card refund. It reduces that card's net cycle total and net monthly expenses without inflating cash income.
 4. **Fixed ARS Snapshot for USD Transactions**: Live ARS/USD rates are fetched from `https://dolarapi.com/v1/dolares` (with cached offline fallback). When a `USD` transaction is saved, its `amount` in `ARS` is calculated and frozen using the selected `fxRate`, so historical totals never drift when future exchange rates move.
 5. **Safe Deletions**:
@@ -166,7 +169,7 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
 12. **Mercado Pago Sync & Pending Inbox (`#sync-inbox-modal`)**:
    - Configured optionally in `#settings-modal` (**Sincronización · Mercado Pago**) using a private Google Apps Script Web App URL (`settings.sync.url`) and `SYNC_SECRET` (`settings.sync.secret`), backed by `integrations/mp-sync-apps-script.js`.
    - Fetches pending items silently on `init()` and `visibilitychange` (throttled to 2 min) via GET endpoints (`ping`, `list`, `mark`, `syncNow`) to avoid CORS preflight issues from GitHub Pages.
-   - When pending items exist, `Inicio` displays a slim **Pendientes de Mercado Pago** banner (`Revisar`) opening `#sync-inbox-modal`, where each movement can be 1-tap loaded (`Cargar`, with auto-matched category), pre-filled into `#tx-modal` (`Editar`), or discarded (`✕`). Approved/dismissed IDs are stored both remotely in the Google Sheet and locally in `processedExternalIds` to prevent duplicates.
+   - When MP sync is configured (`isSyncConfigured()`), `Inicio` always displays a Mercado Pago sync bar at the top: either a compact 1-line `Mercado Pago · Últ. sync HH:MM` bar with a direct **`Sincronizar`** button, or (when pending items exist) the green **Pendientes de Mercado Pago** banner with both a refresh icon button and **`Revisar`** opening `#sync-inbox-modal`, where each movement can be 1-tap loaded (`Cargar`, with auto-matched category), pre-filled into `#tx-modal` (`Editar`), or discarded (`✕`). Approved/dismissed IDs are stored both remotely in the Google Sheet and locally in `processedExternalIds` to prevent duplicates.
    - **Auto-Detection of Shared Bills (`detectSharedClusters`), Open-Split Auto-Settlement (`detectOpenSplitSettlements`) & Reimbursement Linking**: Inside `#sync-inbox-modal`, Cuentian automatically (1) matches incoming transfers against unpaid participants of open `Por cobrar` shared bills (`Marcar pagado ✓`, auto-closing the split when the last participant pays), (2) detects when 1+ incoming transfers match a pending or recently saved expense (within `[-1, +6]` days) or when 2+ incoming transfers share the same amount within 5 days (`Confirmar compartido`), and (3) exposes a **`Compartido`** button on individual incoming transfers to manually link them against any recent expense.
    - **Learned Category Memory (`categoryMemory`)**: Every saved or edited `gasto` teaches `detectCategoryFromTitle` the normalized merchant → category mapping, taking priority over default keyword rules in both `#tx-modal` and `#sync-inbox-modal`.
 
