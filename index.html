@@ -239,10 +239,10 @@
           </button>
         </div>
 
-        <!-- Tappable Card Closing Pill -> Opens Cycles & Settings Sheet -->
-        <button id="btn-open-settings" type="button" aria-label="Ciclos y ajustes" class="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-surface border border-hairline hover:border-[#CFCFC8] text-[10.5px] font-medium text-ink transition-all shadow-[0_1px_2px_rgba(17,17,16,0.03)] whitespace-nowrap shrink-0">
-          <span class="w-1.5 h-1.5 rounded-full bg-terracotta shrink-0"></span>
-          <span id="header-closing-pill" class="tabular-nums whitespace-nowrap">Cierre 24/12</span>
+        <!-- Settings Pill -> Opens Settings Sheet -->
+        <button id="btn-open-settings" type="button" aria-label="Ajustes" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface border border-hairline hover:border-[#CFCFC8] text-[10.5px] font-medium text-ink transition-all shadow-[0_1px_2px_rgba(17,17,16,0.03)] whitespace-nowrap shrink-0">
+          <i data-lucide="settings" class="w-3.5 h-3.5 text-stone shrink-0"></i>
+          <span class="whitespace-nowrap">Ajustes</span>
         </button>
       </div>
     </header>
@@ -654,7 +654,7 @@
 
         <div class="flex items-center justify-between">
           <div>
-            <h2 id="settings-modal-title" class="font-display font-bold text-[16px] text-ink">Ciclos y tarjetas</h2>
+            <h2 id="settings-modal-title" class="font-display font-bold text-[16px] text-ink">Ajustes</h2>
             <p class="text-[11px] text-stone">Administrá tus tarjetas, categorías y datos</p>
           </div>
           <button type="button" data-close-modal="settings-modal" aria-label="Cerrar" class="w-8 h-8 rounded-full bg-paper border border-hairline flex items-center justify-center text-stone hover:text-ink">
@@ -1896,20 +1896,9 @@
 
     function renderHeader() {
       const monthKey = getSelectedMonthKey();
-      const [, m] = monthKey.split('-');
       document.getElementById('month-label').textContent = formatMonthLabel(monthKey);
       document.getElementById('btn-prev-month').disabled = state.selectedMonthIndex === 0;
       document.getElementById('btn-next-month').disabled = state.selectedMonthIndex === SELECTABLE_MONTHS.length - 1;
-
-      const cards = getCards();
-      const pillEl = document.getElementById('header-closing-pill');
-      if (cards.length > 0) {
-        const sorted = [...cards].sort((a, b) => a.closeDay - b.closeDay);
-        const nextCard = sorted.find(c => c.closeDay >= 18) || sorted[0];
-        pillEl.textContent = `Cierre ${String(nextCard.closeDay).padStart(2, '0')}/${m}`;
-      } else {
-        pillEl.textContent = 'Tarjetas';
-      }
     }
 
     function renderNav() {
@@ -2275,22 +2264,6 @@
             </div>
           </div>
 
-          ${prevCuotasTxs.length > 0 ? `
-            <!-- Previous-months installments transparency link -->
-            <button type="button" data-go-cuotas="1" class="w-full mb-4 px-3 py-2 rounded-2xl bg-[#FFF7ED]/70 border border-[#FED7AA] hover:border-terracotta/50 flex items-center justify-between gap-2 text-left transition-colors">
-              <div class="flex items-center gap-2 min-w-0">
-                <i data-lucide="layers" class="w-3.5 h-3.5 text-terracotta shrink-0"></i>
-                <span class="text-[11px] text-ink truncate tabular-nums">
-                  Incluye <strong>${prevCuotasTxs.length} ${prevCuotasTxs.length === 1 ? 'cuota anterior' : 'cuotas anteriores'}</strong> · <strong>${formatARS(prevCuotasTotal)}</strong>
-                </span>
-              </div>
-              <span class="inline-flex items-center gap-0.5 text-[11px] font-semibold text-terracotta shrink-0">
-                <span>Cuotas</span>
-                <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
-              </span>
-            </button>
-          ` : ''}
-
           <!-- Cumulative Monthly Consumption Curve (Day-by-day + Y-axis + Ambos/Contado/Tarjeta + card closing line) -->
           <div class="space-y-2.5">
             <div class="flex items-center justify-between gap-2">
@@ -2618,9 +2591,9 @@
     function renderMovimientosView() {
       const monthKey = getSelectedMonthKey();
       const q = state.filters.search.trim().toLowerCase();
-      const sourceTxs = getMonthConsumptionTransactions(monthKey).filter(t => !isRecurringInstallment(t));
+      const allMonthConsumption = getMonthConsumptionTransactions(monthKey);
 
-      const filtered = sourceTxs.filter(tx => {
+      const matchesMovFilters = (tx) => {
         if (state.filters.type !== 'all' && tx.type !== state.filters.type) return false;
         if (state.filters.payment !== 'all' && tx.paymentMethod !== state.filters.payment) return false;
         if (state.filters.category && tx.category !== state.filters.category) return false;
@@ -2645,13 +2618,17 @@
           }
         }
         return true;
-      });
+      };
+
+      const filtered = allMonthConsumption.filter(t => !isRecurringInstallment(t) && matchesMovFilters(t));
+      const filteredPrevCuotas = allMonthConsumption.filter(t => isRecurringInstallment(t) && matchesMovFilters(t));
 
       const useBankCardNet = state.filters.payment !== 'all' && state.filters.payment !== 'contado';
+      const prevCuotasTotal = filteredPrevCuotas.reduce((acc, t) => acc + (useBankCardNet ? t.amount : getMyExpenseAmount(t)), 0);
       const netFiltered = filtered.reduce((acc, t) => {
         if (t.type === 'ingreso') return acc + t.amount;
         return acc - (useBankCardNet ? t.amount : getMyExpenseAmount(t));
-      }, 0);
+      }, 0) - prevCuotasTotal;
 
       // Group by real purchase/spending day descending
       const groupedMap = new Map();
@@ -2680,7 +2657,7 @@
               ${hasActiveFilters ? `
                 <button id="btn-clear-all-filters" type="button" class="text-[11px] font-semibold text-forest hover:underline">Limpiar</button>
               ` : ''}
-              <span class="text-[11.5px] font-semibold text-stone tabular-nums">${filtered.length} resultados</span>
+              <span class="text-[11.5px] font-semibold text-stone tabular-nums">${filtered.length} ${filtered.length === 1 ? 'resultado' : 'resultados'}${filteredPrevCuotas.length > 0 ? ` · ${filteredPrevCuotas.length} ${filteredPrevCuotas.length === 1 ? 'cuota ant.' : 'cuotas ant.'}` : ''}</span>
             </div>
           </div>
 
@@ -2758,8 +2735,30 @@
           <span class="font-display font-bold ${netFiltered >= 0 ? 'text-forest' : 'text-ink'} tabular-nums">${netFiltered > 0 ? '+' : ''}${formatARS(netFiltered)}</span>
         </div>
 
+        <!-- Previous Months Installments Link Card -->
+        ${filteredPrevCuotas.length > 0 ? `
+          <button type="button" data-go-cuotas="1" class="w-full text-left bg-surface rounded-[22px] border border-hairline hover:border-terracotta/45 shadow-card-soft px-4 py-3.5 flex items-center justify-between gap-3 transition-colors">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-9 h-9 rounded-xl border bg-[#FFF7ED] border-[#FED7AA] text-terracotta flex items-center justify-center shrink-0">
+                <i data-lucide="layers" class="w-4 h-4 stroke-[1.8]"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[13px] font-semibold text-ink truncate">Cuotas anteriores</p>
+                <p class="text-[11px] text-stone truncate tabular-nums">${filteredPrevCuotas.length} ${filteredPrevCuotas.length === 1 ? 'cuota de meses previos' : 'cuotas de meses previos'} · Ver detalle</p>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <div class="text-right">
+                <div class="font-display font-bold text-[13.5px] text-ink tabular-nums">-${formatARS(prevCuotasTotal)}</div>
+                <div class="text-[10.5px] font-semibold text-terracotta">Ir a Cuotas</div>
+              </div>
+              <i data-lucide="chevron-right" class="w-4 h-4 text-terracotta shrink-0"></i>
+            </div>
+          </button>
+        ` : ''}
+
         <!-- Grouped Transactions List -->
-        ${groupedDays.length === 0 ? `
+        ${groupedDays.length === 0 && filteredPrevCuotas.length === 0 ? `
           <div class="bg-surface rounded-[22px] border border-dashed border-[#D6D6CF] p-8 text-center">
             <div class="w-10 h-10 rounded-2xl bg-paper border border-hairline text-stone flex items-center justify-center mx-auto mb-2.5">
               <i data-lucide="search-x" class="w-5 h-5"></i>
@@ -4246,7 +4245,15 @@
         btn.addEventListener('click', () => handleSyncNow(false));
       });
       document.querySelectorAll('[data-go-cuotas]').forEach(btn => {
-        btn.addEventListener('click', () => switchTab('cuotas'));
+        btn.addEventListener('click', () => {
+          state.cuotasSelectedOffset = 0;
+          if (state.activeTab === 'movimientos' && state.filters.payment && state.filters.payment !== 'all' && state.filters.payment !== 'contado') {
+            state.cuotasCardFilter = state.filters.payment;
+          } else {
+            state.cuotasCardFilter = 'all';
+          }
+          switchTab('cuotas');
+        });
       });
 
       // Toggle previous-month comparison curve on Home Hero
@@ -6275,7 +6282,7 @@
         title: 'Análisis y gastos fijos',
         body: 'Revisá tus gastos por día, mes, 3M, año o rango libre con gráficos interactivos y por #etiqueta. En Fijos marcás tus servicios del mes con un toque.',
         pills: null,
-        tip: 'Desde "Cierre XX/XX" (arriba) editás tus tarjetas, categorías y respaldos JSON.',
+        tip: 'Desde "Ajustes" (arriba) editás tus tarjetas, categorías y respaldos JSON.',
       },
       {
         tab: 'inicio',

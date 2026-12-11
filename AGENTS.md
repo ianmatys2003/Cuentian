@@ -12,7 +12,7 @@
 
 - `index.html` — Complete self-contained SPA (HTML + Tailwind CSS CDN + Lucide Icons CDN + Vanilla JS).
 - `manifest.json` — Standalone PWA manifest (`Cuentian`, `#F6F6F3` theme/background, **PNG icons only** — no SVG in `icons[]` so iOS Safari never falls back to a generic letter).
-- `sw.js` — Auto-updating Service Worker (**network-first** with `cache: 'no-store'` for HTML/navigation and `updateViaCache: 'none'` registration so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v27`).
+- `sw.js` — Auto-updating Service Worker (**network-first** with `cache: 'no-store'` for HTML/navigation and `updateViaCache: 'none'` registration so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v28`).
 - `integrations/mp-sync-apps-script.js` — Self-contained Google Apps Script bridge template (bound to a private Google Sheet `Pendientes`) that schedules Mercado Pago `release_report` CSV generation, collapses multi-leg `SOURCE_ID` rows, enriches titles via `/v1/payments/{id}`, and exposes a `SYNC_SECRET`-protected `doGet` Web App (`ping`, `list`, `mark`, `syncNow`) consumed by Cuentian without CORS preflight.
 - `apple-touch-icon.png` (180×180), `icon-180.png` (180×180), `icon-192.png` (192×192), `icon-512.png` (512×512) — Opaque 24-bit RGB PNG icons (Concept 1: deep forest emerald background, 3D frosted porcelain/emerald `C` ribbon cradling a brushed champagne-gold coin with ascending bars). Linked in `<head>` with clean relative paths (`./apple-touch-icon.png`, `./icon-192.png`, no query strings) so they resolve on both root hosts and subpath hosts like GitHub Pages.
 - `icon.svg` — Vector source mark (kept in repo, intentionally excluded from `manifest.json`).
@@ -62,11 +62,11 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
     }
   },
   cards: [
-    // Dynamic user-editable credit cards (CRUD in Ciclos y tarjetas)
+    // Dynamic user-editable credit cards (CRUD in Ajustes)
     { id: 'visa', name: 'Visa Galicia', bank: 'Galicia', last4: '4829', closeDay: 24, dueDay: 5, color: '#0F766E' }
   ],
   categories: [
-    // Dynamic user-editable expense categories (CRUD + pointer drag-and-drop reorder in Ciclos y tarjetas)
+    // Dynamic user-editable expense categories (CRUD + pointer drag-and-drop reorder in Ajustes)
     { id: 'comida', name: 'Comida', icon: 'utensils', color: '#0F766E' }
   ],
   contacts: ['Sofi', 'Mati', 'Lucas'], // Reusable people names for shared expenses
@@ -141,7 +141,7 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
      - `paidCardCycles` (`Ya lo pagué` / `Pagada ✓`) is purely a bank-settlement status toggle and never hides or defers transactions out of consumption or statement totals.
 2. **Installment Visibility (`Movimientos` vs `Inicio` vs `Cuotas` vs `Análisis`)**:
    - Purchases in installments appear in `Movimientos` and `Inicio → Últimos movimientos` **only on their purchase month** (`currentInstallment === 1`, displaying the monthly cuota amount with `Cuota 1/N · Total $X` in the badge). Subsequent monthly cuotas (`currentInstallment > 1`, `isRecurringInstallment(tx)`) are hidden from `Movimientos` and `Últimos movimientos` so they don't clutter daily activity.
-   - `Inicio` (`Gastos del mes`) and `Análisis` still include all active cuotas of the month so totals match 1:1; when previous-month cuotas are active, `Inicio` shows an explicit clickable transparency bar (`Incluye X cuotas anteriores · $Y → Cuotas ›`) right inside the Hero card.
+   - `Inicio` (`Gastos del mes`) and `Análisis` still include all active cuotas of the month so totals match 1:1. In `Movimientos`, whenever previous-month cuotas match the active filters, a dedicated **`Cuotas anteriores`** card appears at the top of the list (included in `Neto en vista actual`) and links straight into the `Cuotas` tab.
    - The `Cuotas` tab is the dedicated card/installment hub: quick card filter strip (`Todas` | per-card) + interactive `Ciclos de tarjetas` cards (with days-to-close/due hints), 6-month projection, "Alivio del próximo mes" callout when plans finish (`currentInstallment === installments`), and separated **`Planes en cuotas`** (progress bar, total compra, end month, remaining balance) vs **`1 pago y devoluciones`** sections.
 3. **Card Refunds (`Devolución`)**: A movement with `type === 'ingreso'` and `paymentMethod !== 'contado'` represents a credit card refund. It reduces that card's net cycle total and net monthly expenses without inflating cash income.
 4. **Fixed ARS Snapshot for USD Transactions**: Live ARS/USD rates are fetched from `https://dolarapi.com/v1/dolares` (with cached offline fallback). When a `USD` transaction is saved, its `amount` in `ARS` is calculated and frozen using the selected `fxRate`, so historical totals never drift when future exchange rates move.
