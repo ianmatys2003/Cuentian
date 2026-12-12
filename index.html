@@ -1289,6 +1289,7 @@
       expandedCardSummaries: new Set(),
       expandedPendingCards: new Set(),
       expandedSplitRows: new Set(),
+      expandedPastCardGroup: false,
       fixedModal: {
         editingId: null,
       },
@@ -1827,6 +1828,12 @@
       return getTxPurchaseMonth(tx);
     }
 
+    function isPastMonthCardTx(tx, monthKey) {
+      if (!tx || !tx.paymentMethod || tx.paymentMethod === 'contado') return false;
+      const purchaseMonth = getTxPurchaseMonth(tx);
+      return Boolean(purchaseMonth && monthKey && purchaseMonth < monthKey);
+    }
+
     function sortCardSummaryTxsDesc(txs) {
       return [...txs].sort((a, b) => {
         const am = a.purchaseMonth || a.month || '';
@@ -2210,8 +2217,15 @@
       const momPct = prevTotal > 0 ? Math.round(((totalGastos - prevTotal) / prevTotal) * 100) : null;
 
       const shortM = formatMonthShort(monthKey);
+      const isResumenMode = getAccountingMode() === 'resumen';
+      const pastCardTxs = isResumenMode
+        ? consumptionTxs.filter(t => !isRecurringInstallment(t) && isPastMonthCardTx(t, monthKey))
+        : [];
+      const pastCardNet = pastCardTxs.reduce((acc, t) => acc + (t.type === 'ingreso' ? -t.amount : getMyExpenseAmount(t)), 0);
 
-      const recentItems = consumptionTxs.filter(t => !isRecurringInstallment(t)).slice(0, 5);
+      const recentItems = consumptionTxs
+        .filter(t => !isRecurringInstallment(t) && !(isResumenMode && isPastMonthCardTx(t, monthKey)))
+        .slice(0, 5);
 
       // Open shared bills ("Por cobrar · Compartidos")
       const openSplits = getOpenSharedTransactions();
@@ -2434,16 +2448,37 @@
             </button>
           </div>
 
-          ${recentItems.length === 0 ? `
+          ${pastCardTxs.length > 0 ? `
+            <button type="button" data-go-past-cards="1" class="w-full mb-2.5 text-left bg-surface rounded-[22px] border border-[#FED7AA] hover:border-terracotta/50 shadow-card-soft px-4 py-3 flex items-center justify-between gap-3 transition-colors">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-9 h-9 rounded-xl border bg-[#FFF7ED] border-[#FED7AA] text-terracotta flex items-center justify-center shrink-0">
+                  <i data-lucide="credit-card" class="w-4 h-4 stroke-[1.8]"></i>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-[13px] font-semibold text-ink truncate">Tarjeta · Meses anteriores</p>
+                  <p class="text-[11px] text-stone truncate tabular-nums">${pastCardTxs.length} ${pastCardTxs.length === 1 ? 'consumo previo' : 'consumos previos'} en este resumen</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <div class="text-right">
+                  <div class="font-display font-bold text-[13.5px] ${pastCardNet < 0 ? 'text-forest' : 'text-ink'} tabular-nums">${pastCardNet > 0 ? '-' : (pastCardNet < 0 ? '+' : '')}${formatARS(Math.abs(pastCardNet))}</div>
+                  <div class="text-[10.5px] font-semibold text-terracotta">Ver detalle</div>
+                </div>
+                <i data-lucide="chevron-right" class="w-4 h-4 text-terracotta shrink-0"></i>
+              </div>
+            </button>
+          ` : ''}
+
+          ${recentItems.length === 0 && pastCardTxs.length === 0 ? `
             <div class="bg-surface rounded-[22px] border border-dashed border-[#D6D6CF] p-7 text-center">
               <p class="text-xs font-semibold text-ink">Todavía no hay movimientos</p>
               <p class="text-[11px] text-stone mt-1">Tocá el botón + para cargar tu primer gasto o ingreso.</p>
             </div>
-          ` : `
+          ` : (recentItems.length > 0 ? `
             <div class="bg-surface rounded-[22px] border border-hairline shadow-card-soft divide-y divide-hairline overflow-hidden">
               ${recentItems.map(tx => renderMovementRow(tx, monthKey)).join('')}
             </div>
-          `}
+          ` : '')}
         </section>
       `;
     }
@@ -2707,15 +2742,25 @@
         return true;
       };
 
-      const filtered = allMonthConsumption.filter(t => !isRecurringInstallment(t) && matchesMovFilters(t));
+      const isResumenMode = getAccountingMode() === 'resumen';
       const filteredPrevCuotas = allMonthConsumption.filter(t => isRecurringInstallment(t) && matchesMovFilters(t));
+      const filteredPastCardTxs = isResumenMode
+        ? sortCardSummaryTxsDesc(allMonthConsumption.filter(t => !isRecurringInstallment(t) && isPastMonthCardTx(t, monthKey) && matchesMovFilters(t)))
+        : [];
+      const filtered = allMonthConsumption.filter(t => !isRecurringInstallment(t) && !(isResumenMode && isPastMonthCardTx(t, monthKey)) && matchesMovFilters(t));
 
       const useBankCardNet = state.filters.payment !== 'all' && state.filters.payment !== 'contado';
       const prevCuotasTotal = filteredPrevCuotas.reduce((acc, t) => acc + (useBankCardNet ? t.amount : getMyExpenseAmount(t)), 0);
+      const pastCardNet = filteredPastCardTxs.reduce((acc, t) => {
+        if (t.type === 'ingreso') return acc - t.amount;
+        return acc + (useBankCardNet ? t.amount : getMyExpenseAmount(t));
+      }, 0);
+      const pastCardMonths = Array.from(new Set(filteredPastCardTxs.map(t => formatMonthShort(getTxPurchaseMonth(t))).filter(Boolean)));
+      const pastCardMonthsLabel = pastCardMonths.join(', ');
       const netFiltered = filtered.reduce((acc, t) => {
         if (t.type === 'ingreso') return acc + t.amount;
         return acc - (useBankCardNet ? t.amount : getMyExpenseAmount(t));
-      }, 0) - prevCuotasTotal;
+      }, 0) - prevCuotasTotal - pastCardNet;
 
       // Group by real purchase/spending day descending
       const groupedMap = new Map();
@@ -2749,7 +2794,7 @@
           </div>
           <div class="flex items-center justify-between text-[11px] text-stone -mt-1">
             <span>${getAccountingMode() === 'resumen' ? 'Por vencimiento de resumen' : 'Por fecha de compra'}</span>
-            <span class="font-semibold tabular-nums">${filtered.length} ${filtered.length === 1 ? 'resultado' : 'resultados'}${filteredPrevCuotas.length > 0 ? ` · ${filteredPrevCuotas.length} ${filteredPrevCuotas.length === 1 ? 'cuota ant.' : 'cuotas ant.'}` : ''}</span>
+            <span class="font-semibold tabular-nums">${filtered.length} ${filtered.length === 1 ? 'resultado' : 'resultados'}${filteredPastCardTxs.length > 0 ? ` · ${filteredPastCardTxs.length} tarj. ant.` : ''}${filteredPrevCuotas.length > 0 ? ` · ${filteredPrevCuotas.length} ${filteredPrevCuotas.length === 1 ? 'cuota ant.' : 'cuotas ant.'}` : ''}</span>
           </div>
 
           <!-- Search Input -->
@@ -2848,8 +2893,37 @@
           </button>
         ` : ''}
 
+        <!-- Past-Month Card Purchases Group (Resumen Mode Only) -->
+        ${filteredPastCardTxs.length > 0 ? `
+          <div class="bg-surface rounded-[22px] border border-[#FED7AA] shadow-card-soft overflow-hidden">
+            <button type="button" data-toggle-past-card-group="1" aria-expanded="${Boolean(state.expandedPastCardGroup)}" class="w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#FFF7ED]/40 transition-colors">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-9 h-9 rounded-xl border bg-[#FFF7ED] border-[#FED7AA] text-terracotta flex items-center justify-center shrink-0">
+                  <i data-lucide="credit-card" class="w-4 h-4 stroke-[1.8]"></i>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-[13px] font-semibold text-ink truncate">Tarjeta · Meses anteriores</p>
+                  <p class="text-[11px] text-stone truncate tabular-nums">${filteredPastCardTxs.length} ${filteredPastCardTxs.length === 1 ? 'consumo' : 'consumos'}${pastCardMonthsLabel ? ` (${escapeHTML(pastCardMonthsLabel)})` : ''} · Entra en este resumen</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <div class="text-right">
+                  <div class="font-display font-bold text-[13.5px] ${pastCardNet < 0 ? 'text-forest' : 'text-ink'} tabular-nums">${pastCardNet > 0 ? '-' : (pastCardNet < 0 ? '+' : '')}${formatARS(Math.abs(pastCardNet))}</div>
+                  <div class="text-[10.5px] font-semibold text-terracotta">${state.expandedPastCardGroup ? 'Ocultar' : 'Ver detalle'}</div>
+                </div>
+                <i data-lucide="${state.expandedPastCardGroup ? 'chevron-up' : 'chevron-down'}" class="w-4 h-4 text-terracotta shrink-0"></i>
+              </div>
+            </button>
+            ${state.expandedPastCardGroup ? `
+              <div class="bg-paper/55 border-t border-hairline divide-y divide-hairline">
+                ${filteredPastCardTxs.map(tx => renderMovementRow(tx, monthKey)).join('')}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+
         <!-- Grouped Transactions List -->
-        ${groupedDays.length === 0 && filteredPrevCuotas.length === 0 ? `
+        ${groupedDays.length === 0 && filteredPrevCuotas.length === 0 && filteredPastCardTxs.length === 0 ? `
           <div class="bg-surface rounded-[22px] border border-dashed border-[#D6D6CF] p-8 text-center">
             <div class="w-10 h-10 rounded-2xl bg-paper border border-hairline text-stone flex items-center justify-center mx-auto mb-2.5">
               <i data-lucide="search-x" class="w-5 h-5"></i>
@@ -4355,6 +4429,25 @@
       document.querySelectorAll('[data-accounting-mode]').forEach(btn => {
         btn.addEventListener('click', () => {
           setAccountingMode(btn.dataset.accountingMode);
+        });
+      });
+
+      // Expand/collapse past-month card purchases group in Resumen mode
+      document.querySelectorAll('[data-toggle-past-card-group]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mainEl = document.getElementById('main-content');
+          const prevScroll = mainEl ? mainEl.scrollTop : 0;
+          state.expandedPastCardGroup = !state.expandedPastCardGroup;
+          renderApp();
+          if (mainEl) mainEl.scrollTop = prevScroll;
+        });
+      });
+
+      // Jump from Inicio past-card summary to Movimientos with drawer expanded
+      document.querySelectorAll('[data-go-past-cards]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.expandedPastCardGroup = true;
+          switchTab('movimientos');
         });
       });
 
