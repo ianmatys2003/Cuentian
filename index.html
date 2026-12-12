@@ -1290,6 +1290,7 @@
       expandedPendingCards: new Set(),
       expandedSplitRows: new Set(),
       expandedPastCardGroup: false,
+      expandedPrevCuotasGroup: false,
       fixedModal: {
         editingId: null,
       },
@@ -2871,26 +2872,37 @@
           <span class="font-display font-bold ${netFiltered >= 0 ? 'text-forest' : 'text-ink'} tabular-nums">${netFiltered > 0 ? '+' : ''}${formatARS(netFiltered)}</span>
         </div>
 
-        <!-- Previous Months Installments Link Card -->
+        <!-- Previous Months Installments Expandable Group -->
         ${filteredPrevCuotas.length > 0 ? `
-          <button type="button" data-go-cuotas="1" class="w-full text-left bg-surface rounded-[22px] border border-hairline hover:border-terracotta/45 shadow-card-soft px-4 py-3.5 flex items-center justify-between gap-3 transition-colors">
-            <div class="flex items-center gap-3 min-w-0">
-              <div class="w-9 h-9 rounded-xl border bg-[#FFF7ED] border-[#FED7AA] text-terracotta flex items-center justify-center shrink-0">
-                <i data-lucide="layers" class="w-4 h-4 stroke-[1.8]"></i>
+          <div class="bg-surface rounded-[22px] border border-hairline shadow-card-soft overflow-hidden">
+            <button type="button" data-toggle-prev-cuotas-group="1" aria-expanded="${Boolean(state.expandedPrevCuotasGroup)}" class="w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#FFF7ED]/40 transition-colors">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-9 h-9 rounded-xl border bg-[#FFF7ED] border-[#FED7AA] text-terracotta flex items-center justify-center shrink-0">
+                  <i data-lucide="layers" class="w-4 h-4 stroke-[1.8]"></i>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-[13px] font-semibold text-ink truncate">Cuotas anteriores</p>
+                  <p class="text-[11px] text-stone truncate tabular-nums">${filteredPrevCuotas.length} ${filteredPrevCuotas.length === 1 ? 'cuota de meses previos' : 'cuotas de meses previos'}</p>
+                </div>
               </div>
-              <div class="min-w-0">
-                <p class="text-[13px] font-semibold text-ink truncate">Cuotas anteriores</p>
-                <p class="text-[11px] text-stone truncate tabular-nums">${filteredPrevCuotas.length} ${filteredPrevCuotas.length === 1 ? 'cuota de meses previos' : 'cuotas de meses previos'} · Ver detalle</p>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <div class="text-right">
+                  <div class="font-display font-bold text-[13.5px] text-ink tabular-nums">-${formatARS(prevCuotasTotal)}</div>
+                  <div class="text-[10.5px] font-semibold text-terracotta">${state.expandedPrevCuotasGroup ? 'Ocultar' : 'Ver detalle'}</div>
+                </div>
+                <i data-lucide="${state.expandedPrevCuotasGroup ? 'chevron-up' : 'chevron-down'}" class="w-4 h-4 text-terracotta shrink-0"></i>
               </div>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <div class="text-right">
-                <div class="font-display font-bold text-[13.5px] text-ink tabular-nums">-${formatARS(prevCuotasTotal)}</div>
-                <div class="text-[10.5px] font-semibold text-terracotta">Ir a Cuotas</div>
+            </button>
+            ${state.expandedPrevCuotasGroup ? `
+              <div class="bg-paper/55 border-t border-hairline divide-y divide-hairline">
+                ${filteredPrevCuotas.map(tx => renderMovementRow(tx, monthKey)).join('')}
+                <button type="button" data-go-cuotas="1" class="w-full px-4 py-2.5 flex items-center justify-between text-[11.5px] font-semibold text-terracotta hover:bg-[#FFF7ED]/60 transition-colors">
+                  <span>Ver proyección y ciclos en Cuotas</span>
+                  <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+                </button>
               </div>
-              <i data-lucide="chevron-right" class="w-4 h-4 text-terracotta shrink-0"></i>
-            </div>
-          </button>
+            ` : ''}
+          </div>
         ` : ''}
 
         <!-- Past-Month Card Purchases Group (Resumen Mode Only) -->
@@ -4272,6 +4284,14 @@
     // 10. MASTER RENDER & DYNAMIC VIEW EVENTS
     // =========================================================================
 
+    function switchTab(tab) {
+      if (!tab) return;
+      state.activeTab = tab;
+      renderApp();
+      const mainEl = document.getElementById('main-content');
+      if (mainEl) mainEl.scrollTop = 0;
+    }
+
     function renderApp() {
       renderHeader();
       renderNav();
@@ -4429,6 +4449,17 @@
       document.querySelectorAll('[data-accounting-mode]').forEach(btn => {
         btn.addEventListener('click', () => {
           setAccountingMode(btn.dataset.accountingMode);
+        });
+      });
+
+      // Expand/collapse previous-months installments group in Movimientos
+      document.querySelectorAll('[data-toggle-prev-cuotas-group]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mainEl = document.getElementById('main-content');
+          const prevScroll = mainEl ? mainEl.scrollTop : 0;
+          state.expandedPrevCuotasGroup = !state.expandedPrevCuotasGroup;
+          renderApp();
+          if (mainEl) mainEl.scrollTop = prevScroll;
         });
       });
 
