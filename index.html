@@ -1123,9 +1123,32 @@
       ];
     }
 
+    function createDemoSyncItems() {
+      return [
+        // 1. Cobro de cuenta compartida abierta (Parrilla Don Julio · Sofi $25.000)
+        { externalId: 'demo-mp-1', date: '2026-12-17', type: 'ingreso', amount: 25000, title: 'Transferencia de Sofi', last4: '', installments: 1 },
+        // 2. Detección automática de nueva cuenta compartida (gasto + 2 transferencias)
+        { externalId: 'demo-mp-2', date: '2026-12-18', type: 'gasto',   amount: 36000, title: 'Cervecería Antares', last4: '', installments: 1 },
+        { externalId: 'demo-mp-3', date: '2026-12-18', type: 'ingreso', amount: 12000, title: 'Transferencia de Lucas', last4: '', installments: 1 },
+        { externalId: 'demo-mp-4', date: '2026-12-19', type: 'ingreso', amount: 12000, title: 'Transferencia de Mati', last4: '', installments: 1 },
+        // 3. Dos transferencias iguales sin gasto en MP (ej. pagado con tarjeta)
+        { externalId: 'demo-mp-5', date: '2026-12-27', type: 'ingreso', amount: 15000, title: 'Transferencia de Juli', last4: '', installments: 1 },
+        { externalId: 'demo-mp-6', date: '2026-12-27', type: 'ingreso', amount: 15000, title: 'Transferencia de Tomi', last4: '', installments: 1 },
+        // 4. Gasto común de Mercado Pago (1 toque para cargar con auto-categoría)
+        { externalId: 'demo-mp-7', date: '2026-12-19', type: 'gasto',   amount: 14800, title: 'PedidosYa · Empanadas', last4: '', installments: 1 },
+      ];
+    }
+
+    function seedDemoSyncItemsIfNeeded() {
+      if (state.data && state.data.settings && state.data.settings.isDemoData && !isSyncConfigured()) {
+        state.sync.items = filterUnprocessedSyncItems(createDemoSyncItems());
+      }
+    }
+
     function createDemoData() {
       const settings = {
         monthlyBudget: 950000,
+        accountingMode: 'consumo',
         tutorialSeen: false,
         isDemoData: true,
         fx: createDefaultFx(),
@@ -1330,6 +1353,9 @@
           secret: String(parsed.settings.sync.secret || '').trim(),
           lastSyncAt: parsed.settings.sync.lastSyncAt || null,
         };
+      }
+      if (parsed.settings.accountingMode !== 'consumo' && parsed.settings.accountingMode !== 'resumen') {
+        parsed.settings.accountingMode = 'consumo';
       }
       if (!parsed.settings.fx) {
         parsed.settings.fx = createDefaultFx();
@@ -1745,18 +1771,60 @@
       return Boolean(tx);
     }
 
-    function getTxSpendingDay(tx, maxDays = 31) {
+    function getAccountingMode() {
+      return (state.data && state.data.settings && state.data.settings.accountingMode === 'resumen')
+        ? 'resumen'
+        : 'consumo';
+    }
+
+    function setAccountingMode(mode) {
+      const normalized = mode === 'resumen' ? 'resumen' : 'consumo';
+      if (!state.data.settings) state.data.settings = {};
+      if (state.data.settings.accountingMode === normalized) return;
+      state.data.settings.accountingMode = normalized;
+      saveState();
+      const mainEl = document.getElementById('main-content');
+      const prevScroll = mainEl ? mainEl.scrollTop : 0;
+      renderApp();
+      if (mainEl) mainEl.scrollTop = prevScroll;
+    }
+
+    function renderAccountingModeToggle() {
+      const mode = getAccountingMode();
+      return `
+        <div class="inline-flex p-0.5 rounded-full bg-paper border border-hairline shrink-0" role="group" aria-label="Metodología de medición">
+          <button type="button" data-accounting-mode="consumo" aria-pressed="${mode === 'consumo'}" class="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold transition-all ${mode === 'consumo' ? 'bg-ink text-white shadow-sm' : 'text-stone hover:text-ink'}">Consumo</button>
+          <button type="button" data-accounting-mode="resumen" aria-pressed="${mode === 'resumen'}" class="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold transition-all ${mode === 'resumen' ? 'bg-ink text-white shadow-sm' : 'text-stone hover:text-ink'}">Resumen</button>
+        </div>
+      `;
+    }
+
+    function getTxPurchaseDay(tx, maxDays = 31) {
       const raw = Number((tx && (tx.purchaseDay || tx.day)) || 1);
       return Math.min(Math.max(1, raw), Math.max(1, maxDays));
     }
 
-    function getTxAnalisisMonth(tx) {
+    function getTxPurchaseMonth(tx) {
       if (!tx) return '';
       if (!tx.paymentMethod || tx.paymentMethod === 'contado') return tx.month;
       const offset = Number(tx.billingOffset) || 0;
       if (offset > 0) return addMonths(tx.month, -offset);
       if ((Number(tx.installments) || 1) <= 1 && tx.purchaseMonth) return tx.purchaseMonth;
       return tx.month;
+    }
+
+    function getTxSpendingDay(tx, maxDays = 31) {
+      if (getAccountingMode() === 'resumen') {
+        const raw = Number((tx && tx.day) || 1);
+        return Math.min(Math.max(1, raw), Math.max(1, maxDays));
+      }
+      return getTxPurchaseDay(tx, maxDays);
+    }
+
+    function getTxAnalisisMonth(tx) {
+      if (!tx) return '';
+      if (getAccountingMode() === 'resumen') return tx.month || '';
+      return getTxPurchaseMonth(tx);
     }
 
     function sortCardSummaryTxsDesc(txs) {
@@ -2173,12 +2241,15 @@
           </div>
         ` : ''}
 
-        ${isSyncConfigured() ? (() => {
+        ${(isSyncConfigured() || (isDemo && state.sync.items.length > 0)) ? (() => {
+          const isDemoInbox = !isSyncConfigured() && isDemo;
           const syncCfg = getSyncSettings();
           const lastAt = syncCfg.lastSyncAt ? new Date(syncCfg.lastSyncAt) : null;
-          const lastLabel = lastAt && !Number.isNaN(lastAt.getTime())
-            ? `Últ. sync ${String(lastAt.getHours()).padStart(2, '0')}:${String(lastAt.getMinutes()).padStart(2, '0')}`
-            : 'Conectado';
+          const lastLabel = isDemoInbox
+            ? 'Demo interactiva'
+            : (lastAt && !Number.isNaN(lastAt.getTime())
+                ? `Últ. sync ${String(lastAt.getHours()).padStart(2, '0')}:${String(lastAt.getMinutes()).padStart(2, '0')}`
+                : 'Conectado');
           const isSyncing = Boolean(state.sync.loading);
           if (state.sync.items.length > 0) {
             return `
@@ -2196,9 +2267,11 @@
                   </div>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                  <button type="button" data-home-sync-now="1" ${isSyncing ? 'disabled' : ''} aria-label="Sincronizar Mercado Pago" class="w-8 h-8 rounded-full bg-paper border border-hairline hover:border-ink/30 flex items-center justify-center text-forest transition-colors disabled:opacity-60">
-                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}"></i>
-                  </button>
+                  ${!isDemoInbox ? `
+                    <button type="button" data-home-sync-now="1" ${isSyncing ? 'disabled' : ''} aria-label="Sincronizar Mercado Pago" class="w-8 h-8 rounded-full bg-paper border border-hairline hover:border-ink/30 flex items-center justify-center text-forest transition-colors disabled:opacity-60">
+                      <i data-lucide="refresh-cw" class="w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}"></i>
+                    </button>
+                  ` : ''}
                   <button type="button" data-open-sync-inbox="1" class="px-3 py-1.5 rounded-full bg-slatecta hover:bg-ink text-[11.5px] font-semibold text-white transition-colors">
                     Revisar
                   </button>
@@ -2225,7 +2298,7 @@
         <!-- 1. HERO CARD: Gastos del mes + Contado vs Tarjetas + Curva Acumulada (comparativa opt-in) -->
         <section class="bg-surface rounded-[24px] border border-hairline p-5 shadow-card-soft">
           <div class="flex items-center justify-between gap-2 mb-1.5">
-            <span class="text-[12px] font-medium text-stone">Gastos del mes</span>
+            <span class="text-[12px] font-medium text-stone">${getAccountingMode() === 'resumen' ? 'Gastos a pagar del mes' : 'Gastos del mes'}</span>
             ${momPct !== null ? `
               <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full ${momPct > 0 ? 'bg-[#FFF7ED] border border-[#FED7AA] text-terracotta' : 'bg-[#ECFDF5] border border-[#A7F3D0]/80 text-forest'} text-[11px] font-semibold tabular-nums">
                 ${momPct > 0 ? '+' : ''}${momPct}% vs ${escapeHTML(prevShort)}
@@ -2237,8 +2310,15 @@
             `}
           </div>
 
-          <div class="font-display font-extrabold text-[36px] leading-[1.08] tracking-[-0.03em] text-ink tabular-nums mb-4">
+          <div class="font-display font-extrabold text-[36px] leading-[1.08] tracking-[-0.03em] text-ink tabular-nums mb-2.5">
             ${formatARS(totalGastos)}
+          </div>
+
+          <div class="flex items-center justify-between gap-2 mb-4">
+            <span class="text-[10.5px] text-stone truncate">
+              ${getAccountingMode() === 'resumen' ? 'Por vencimiento de resumen' : 'Por fecha de compra'}
+            </span>
+            ${renderAccountingModeToggle()}
           </div>
 
           <!-- Contado vs Tarjetas Split -->
@@ -2493,8 +2573,15 @@
       const isExpandedSplit = !useCardBankMode && isSharedExpense && state.expandedSplitRows.has(tx.id);
       const tags = Array.isArray(tx.tags) ? tx.tags : [];
       const note = (tx.note || '').trim();
-      const postCloseHint = (!useCardBankMode && tx.paymentMethod && tx.paymentMethod !== 'contado' && tx.month && monthKey && tx.month !== monthKey)
-        ? `Resumen ${formatMonthShort(tx.month)}`
+      const accountingMode = getAccountingMode();
+      const postCloseHint = (!useCardBankMode && tx.paymentMethod && tx.paymentMethod !== 'contado' && monthKey)
+        ? (accountingMode === 'resumen'
+            ? (tx.purchaseMonth && tx.purchaseMonth !== monthKey
+                ? `Compra ${tx.purchaseDay || tx.day || 1} ${formatMonthShort(tx.purchaseMonth)}`
+                : '')
+            : (tx.month && tx.month !== monthKey
+                ? `Resumen ${formatMonthShort(tx.month)}`
+                : ''))
         : '';
 
       const iconWrapClass = isIngreso
@@ -2651,14 +2738,18 @@
 
       return `
         <section class="space-y-2.5">
-          <div class="flex items-baseline justify-between">
+          <div class="flex items-center justify-between gap-2">
             <h1 class="font-display font-bold text-[18px] text-ink tracking-tight">Movimientos</h1>
-            <div class="flex items-center gap-2.5">
+            <div class="flex items-center gap-2">
               ${hasActiveFilters ? `
                 <button id="btn-clear-all-filters" type="button" class="text-[11px] font-semibold text-forest hover:underline">Limpiar</button>
               ` : ''}
-              <span class="text-[11.5px] font-semibold text-stone tabular-nums">${filtered.length} ${filtered.length === 1 ? 'resultado' : 'resultados'}${filteredPrevCuotas.length > 0 ? ` · ${filteredPrevCuotas.length} ${filteredPrevCuotas.length === 1 ? 'cuota ant.' : 'cuotas ant.'}` : ''}</span>
+              ${renderAccountingModeToggle()}
             </div>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-stone -mt-1">
+            <span>${getAccountingMode() === 'resumen' ? 'Por vencimiento de resumen' : 'Por fecha de compra'}</span>
+            <span class="font-semibold tabular-nums">${filtered.length} ${filtered.length === 1 ? 'resultado' : 'resultados'}${filteredPrevCuotas.length > 0 ? ` · ${filteredPrevCuotas.length} ${filteredPrevCuotas.length === 1 ? 'cuota ant.' : 'cuotas ant.'}` : ''}</span>
           </div>
 
           <!-- Search Input -->
@@ -3894,14 +3985,18 @@
         <section class="bg-surface rounded-[24px] border border-hairline p-5 shadow-card-soft">
           <div class="flex items-center justify-between gap-2 mb-1">
             <div>
-              <span class="text-[12px] font-medium text-stone block">Consumo real del período</span>
-              <span class="text-[10px] text-stone/80">Agrupado por fecha de compra (incl. tarjeta)</span>
+              <span class="text-[12px] font-medium text-stone block">${getAccountingMode() === 'resumen' ? 'Gasto a pagar del período' : 'Consumo real del período'}</span>
+              <span class="text-[10px] text-stone/80">${getAccountingMode() === 'resumen' ? 'Contado + resúmenes de tarjeta que vencen' : 'Agrupado por fecha de compra (incl. tarjeta)'}</span>
             </div>
             ${deltaBadgeHtml}
           </div>
 
-          <div class="font-display font-extrabold text-[34px] leading-[1.1] tracking-[-0.03em] text-ink tabular-nums mb-4">
+          <div class="font-display font-extrabold text-[34px] leading-[1.1] tracking-[-0.03em] text-ink tabular-nums mb-2.5">
             ${formatARS(stats.gastoNeto)}
+          </div>
+
+          <div class="flex items-center justify-end mb-3.5">
+            ${renderAccountingModeToggle()}
           </div>
 
           <div class="grid grid-cols-3 pt-3.5 border-t border-hairline">
@@ -4253,6 +4348,13 @@
             state.cuotasCardFilter = 'all';
           }
           switchTab('cuotas');
+        });
+      });
+
+      // Accounting methodology toggle (Consumo vs Resumen)
+      document.querySelectorAll('[data-accounting-mode]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          setAccountingMode(btn.dataset.accountingMode);
         });
       });
 
@@ -6450,6 +6552,10 @@
       state.data.paidCardCycles = {};
       state.data.contacts = [];
       state.data.categoryMemory = {};
+      state.data.processedExternalIds = {};
+      state.sync.items = [];
+      state.sync.ignoredClusterKeys.clear();
+      state.sync.linkingExternalId = null;
       if (!state.data.settings) state.data.settings = {};
       state.data.settings.tutorialSeen = true;
       state.data.settings.isDemoData = false;
@@ -6640,8 +6746,8 @@
     }
 
     function txToDateTs(tx) {
-      const mk = getTxAnalisisMonth(tx);
-      const day = getTxSpendingDay(tx);
+      const mk = getTxPurchaseMonth(tx);
+      const day = getTxPurchaseDay(tx);
       const [y, m] = String(mk || '2026-12').split('-').map(Number);
       return new Date(y || 2026, (m || 12) - 1, day || 1).getTime();
     }
@@ -7149,7 +7255,7 @@
                   <button type="button" data-sync-link-tx="${escapeHTML(tx.id)}" data-sync-link-ext="${escapeHTML(item.externalId)}" class="w-full px-3 py-2 rounded-xl bg-surface border border-hairline hover:border-forest text-left flex items-center justify-between gap-2 transition-colors">
                     <div class="min-w-0">
                       <p class="text-[11.5px] font-semibold text-ink truncate">${escapeHTML(tx.title)}</p>
-                      <p class="text-[10px] text-stone tabular-nums">${getTxSpendingDay(tx)} ${escapeHTML(formatMonthShort(getTxAnalisisMonth(tx)))}</p>
+                      <p class="text-[10px] text-stone tabular-nums">${getTxPurchaseDay(tx)} ${escapeHTML(formatMonthShort(getTxPurchaseMonth(tx)))}</p>
                     </div>
                     <span class="text-[11.5px] font-bold text-ink tabular-nums shrink-0">${formatARS(tx.amount)}</span>
                   </button>
@@ -7285,6 +7391,15 @@
 
     async function handleSyncNow(openInboxAfter = false) {
       if (!isSyncConfigured()) {
+        if (state.data.settings && state.data.settings.isDemoData) {
+          seedDemoSyncItemsIfNeeded();
+          renderApp();
+          if (!document.getElementById('sync-inbox-modal').classList.contains('sheet-closed')) {
+            renderSyncInboxModal();
+          }
+          showToast('Bandeja demo de Mercado Pago · Conectá tu puente en Ajustes para datos reales');
+          return;
+        }
         showToast('Primero guardá tu URL y clave de Apps Script');
         return;
       }
@@ -7766,6 +7881,9 @@
         state.expandedCardSummaries.clear();
         state.expandedPendingCards.clear();
         state.expandedSplitRows.clear();
+        state.sync.ignoredClusterKeys.clear();
+        state.sync.linkingExternalId = null;
+        seedDemoSyncItemsIfNeeded();
         saveState();
         closeModalById('settings-modal');
         renderApp();
@@ -7813,6 +7931,7 @@
         }).catch(() => {});
       }
 
+      seedDemoSyncItemsIfNeeded();
       renderApp();
       const handledDeepLink = handleDeepLinks();
       if (!handledDeepLink && state.data.settings && !state.data.settings.tutorialSeen) {

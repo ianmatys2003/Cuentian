@@ -12,7 +12,7 @@
 
 - `index.html` — Complete self-contained SPA (HTML + Tailwind CSS CDN + Lucide Icons CDN + Vanilla JS).
 - `manifest.json` — Standalone PWA manifest (`Cuentian`, `#F6F6F3` theme/background, **PNG icons only** — no SVG in `icons[]` so iOS Safari never falls back to a generic letter).
-- `sw.js` — Auto-updating Service Worker (**network-first** with `cache: 'no-store'` for HTML/navigation and `updateViaCache: 'none'` registration so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v28`).
+- `sw.js` — Auto-updating Service Worker (**network-first** with `cache: 'no-store'` for HTML/navigation and `updateViaCache: 'none'` registration so hosted updates apply automatically without reinstalling; stale-while-revalidate for static assets). **Always bump `CACHE_NAME` (`cuentian-vN`) on every release** (currently `cuentian-v29`).
 - `integrations/mp-sync-apps-script.js` — Self-contained Google Apps Script bridge template (bound to a private Google Sheet `Pendientes`) that schedules Mercado Pago `release_report` CSV generation, collapses multi-leg `SOURCE_ID` rows, enriches titles via `/v1/payments/{id}`, and exposes a `SYNC_SECRET`-protected `doGet` Web App (`ping`, `list`, `mark`, `syncNow`) consumed by Cuentian without CORS preflight.
 - `apple-touch-icon.png` (180×180), `icon-180.png` (180×180), `icon-192.png` (192×192), `icon-512.png` (512×512) — Opaque 24-bit RGB PNG icons (Concept 1: deep forest emerald background, 3D frosted porcelain/emerald `C` ribbon cradling a brushed champagne-gold coin with ascending bars). Linked in `<head>` with clean relative paths (`./apple-touch-icon.png`, `./icon-192.png`, no query strings) so they resolve on both root hosts and subpath hosts like GitHub Pages.
 - `icon.svg` — Vector source mark (kept in repo, intentionally excluded from `manifest.json`).
@@ -47,6 +47,7 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
 {
   settings: {
     monthlyBudget: 950000, // ARS monthly target for spending-pace chart
+    accountingMode: 'consumo', // 'consumo' (purchase date) | 'resumen' (statement due month)
     tutorialSeen: false,   // False on fresh createDemoData(); migrated to true for returning users
     isDemoData: true,      // True while demo dataset is active; cleared when starting fresh
     fx: {
@@ -132,8 +133,11 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
 
 ## 4. Key Business Rules
 
-1. **Consumption Date vs. Card Statement Due Month (Camino 1 / Conventional Model)**:
-   - **`Inicio`, `Movimientos`, and `Análisis` all measure real consumption in the month of purchase** (`getTxAnalisisMonth(tx)` and `getTxSpendingDay(tx)` via `getMonthConsumptionTransactions(monthKey)`), so totals across those three views match 1:1 and purchases appear on the day they happened. When a card expense closes into a later statement (`tx.month !== monthKey`), `renderMovementRow` shows a muted **`Resumen <Mes>`** pill without hiding or excluding it from the purchase month.
+1. **Dual Accounting Mode (`Consumo` vs `Resumen`) & Card Statement Due Month**:
+   - Users can switch at any time via the `Consumo | Resumen` segmented toggle in `Inicio`, `Movimientos`, and `Análisis` (persisted in `settings.accountingMode`, default `'consumo'`):
+     - **`Consumo` (`consumo`)**: Measures real consumption in the month of purchase (`getTxPurchaseMonth(tx)` / `getTxPurchaseDay(tx)`). When a card expense closes into a later statement (`tx.month !== monthKey`), `renderMovementRow` shows a muted **`Resumen <Mes>`** pill.
+     - **`Resumen` (`resumen`)**: Measures cash + credit card charges billed in that statement month (`tx.month === monthKey`, due day `tx.day`), including 1-pago card purchases from the previous month that enter this month's statement (labeled with a muted **`Compra <D> <Mes>`** pill) and excluding post-closing purchases billed next month.
+   - Totals across `Inicio`, `Movimientos`, and `Análisis` always match 1:1 in whichever mode is active.
    - **Credit Card Statement Schedule (`getCardBillingOffset` / `Resúmenes de tarjeta` / `Cuotas`)**: Determines which statement month (`tx.month`) each installment or 1-pago card purchase is actually billed & paid to the bank:
      - `dueInNextMonth = card.dueDay < card.closeDay ? 1 : 0` (card closes late in month `M`, due early in `M+1`).
      - `postClosing = purchaseDay > card.closeDay ? 1 : 0`.
@@ -163,7 +167,7 @@ All user data is persisted under a single versioned key: **`luma_finance_v1`**. 
    - New movements default to **today's real date** (`new Date()`), using native `<select>` controls (`#tx-day` and `#tx-month`, `16px` mobile for iOS scroll wheel) plus a toggleable inline mini-calendar popover (`#tx-mini-calendar`) with `<` / `>` month navigation and `Hoy` button.
    - Category chips use a single horizontal scrollable pill strip; **Dividir cuenta** and **Nota / #etiqueta** are collapsed behind compact toggle buttons by default for new movements and auto-expanded when editing a movement that has them.
 11. **First-Time Onboarding Tutorial (`#tutorial-modal`) & Demo Mode**:
-   - Fresh visitors with no `luma_finance_v1` in `localStorage` receive an enriched demo (`createDemoData()`) covering USD transactions (`ChatGPT Plus`), card shared bills (`Asado con amigos` on Visa), credit card refunds (`Reintegro Supermercado Visa`), post-closing 3-cuota purchases (`Mercado Libre · Parlante JBL`), settled/collapsed `Resumen · Mastercard BBVA`, and pending `Visa Galicia`.
+   - Fresh visitors with no `luma_finance_v1` in `localStorage` receive an enriched demo (`createDemoData()`) covering USD transactions (`ChatGPT Plus`), card shared bills (`Asado con amigos` on Visa), credit card refunds (`Reintegro Supermercado Visa`), post-closing 3-cuota purchases (`Mercado Libre · Parlante JBL`), settled/collapsed `Resumen · Mastercard BBVA`, pending `Visa Galicia`, and an interactive **Demo Mercado Pago Inbox** (`createDemoSyncItems()` seeded via `seedDemoSyncItemsIfNeeded()` when `isDemoData && !isSyncConfigured()`) showcasing open-split settlement (`Parrilla Don Julio` · `Sofi`), auto-detected shared bill (`Cervecería Antares` + 2 transfers), 2 identical transfers without a MP expense, and a regular 1-tap expense (`PedidosYa · Empanadas`).
    - When `settings.tutorialSeen === false`, `init()` opens `#tutorial-modal`: a concise 5-step guided tour that navigates tabs in the background (`inicio` → `cuotas` → `movimientos` → `analisis` → `inicio`). Pre-existing users missing `tutorialSeen` migrate to `tutorialSeen: true, isDemoData: false` so their workflow is uninterrupted.
    - While `settings.isDemoData === true`, `Inicio` shows a slim **Modo demo activo** banner (`Tutorial` / `Borrar demo`) and Step 5 of the tutorial offers **`Borrar demo y empezar de cero`** (via `clearDemoAndStartFresh()`, clearing `transactions`, `fixedBills`, `paidCardCycles`, and `contacts`, preserving `cards` & `categories`, and setting `tutorialSeen: true, isDemoData: false`). Replaying the tutorial from Settings (`#btn-open-tutorial`) on real user data (`isDemoData: false`) never offers to clear data.
 12. **Mercado Pago Sync & Pending Inbox (`#sync-inbox-modal`)**:
