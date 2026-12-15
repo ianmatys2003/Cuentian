@@ -26,7 +26,7 @@
 
 const SHEET_NAME = 'Pendientes';
 const MP_BASE_URL = 'https://api.mercadopago.com';
-const LOOKBACK_DAYS = 7; // Ventana superpuesta; deduplica automáticamente por SOURCE_ID
+const LOOKBACK_DAYS = 2; // Últimas 48 hs: más rápido para MP y con margen de sobra entre corridas
 
 const HEADERS = [
   'externalId',
@@ -132,11 +132,15 @@ function jsonResponse(payload) {
 function requestMercadoPagoReport() {
   const token = getMpToken_();
   const now = new Date();
-  const begin = new Date(now.getTime() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
+  const tz = 'America/Argentina/Buenos_Aires';
+  const todayArt = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  // Máximo exacto permitido por MP: fin del día actual en Argentina (23:59:59-03:00 = 02:59:59Z del día siguiente)
+  const end = new Date(todayArt + 'T23:59:59-03:00');
+  const begin = new Date(end.getTime() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
 
   const payload = {
     begin_date: begin.toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    end_date: now.toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    end_date: end.toISOString().replace(/\.\d{3}Z$/, 'Z'),
   };
 
   const res = UrlFetchApp.fetch(MP_BASE_URL + '/v1/account/release_report', {
@@ -195,10 +199,19 @@ function collectMercadoPagoReports() {
   const parsed = JSON.parse(searchRes.getContentText());
   const results = Array.isArray(parsed.results) ? parsed.results : [];
 
-  // Buscar el reporte más reciente que esté listo ("enabled" / tenga file_name)
-  const ready = results.find(function (r) {
-    return r && r.file_name && String(r.status || '').toLowerCase() !== 'pending';
-  });
+  // Filtrar reportes listos y ordenar del más reciente al más antiguo
+  const readyList = results
+    .filter(function (r) {
+      return r && r.file_name && String(r.status || '').toLowerCase() !== 'pending';
+    })
+    .sort(function (a, b) {
+      const ta = a.date_created ? new Date(a.date_created).getTime() : 0;
+      const tb = b.date_created ? new Date(b.date_created).getTime() : 0;
+      if (tb !== ta) return tb - ta;
+      return String(b.file_name || '').localeCompare(String(a.file_name || ''));
+    });
+
+  const ready = readyList[0];
 
   if (!ready || ready.file_name === lastProcessedFile) {
     return { added: 0, fileName: ready ? ready.file_name : null };
@@ -259,6 +272,13 @@ function ingestReleaseReportCsv_(csvText, token) {
     const debit = parseFloat(cols[colIdx['NET_DEBIT_AMOUNT']] || '0') || 0;
     const dateStr = cols[colIdx['DATE']] || cols[colIdx['TRANSACTION_APPROVAL_DATE']] || '';
     const pmType = cols[colIdx['PAYMENT_METHOD_TYPE']] || cols[colIdx['PAYMENT_METHOD']] || 'account_money';
+    const csvCounterpart =
+      cols[colIdx['PAYER_NAME']] ||
+      cols[colIdx['COUNTERPART_NAME']] ||
+      cols[colIdx['COUNTERPARTY']] ||
+      cols[colIdx['COUNTERPART']] ||
+      cols[colIdx['PAYER_EMAIL']] ||
+      '';
 
     if (!grouped[sourceId]) {
       grouped[sourceId] = {
@@ -267,10 +287,14 @@ function ingestReleaseReportCsv_(csvText, token) {
         dateStr: dateStr,
         paymentMethodType: pmType,
         rawDescription: desc,
+        csvCounterpart: csvCounterpart,
       };
     }
 
     grouped[sourceId].net += (credit - debit);
+    if (!grouped[sourceId].csvCounterpart && csvCounterpart) {
+      grouped[sourceId].csvCounterpart = csvCounterpart;
+    }
     if (desc === 'payment') {
       grouped[sourceId].rawDescription = desc;
       if (pmType) grouped[sourceId].paymentMethodType = pmType;
@@ -340,24 +364,78 @@ function fetchPaymentDetailSafe_(sourceId, token) {
   return null;
 }
 
+function extractPayerName_(detail, item) {
+  if (detail) {
+    // 1. Transferencias bancarias / CVU / CBU (point_of_interaction.transaction_data.bank_info.payer)
+    const poiPayer =
+      detail.point_of_interaction &&
+      detail.point_of_interaction.transaction_data &&
+      detail.point_of_interaction.transaction_data.bank_info &&
+      detail.point_of_interaction.transaction_data.bank_info.payer;
+    if (poiPayer) {
+      const longName = String(poiPayer.long_name || poiPayer.account_holder_name || '').trim();
+      if (longName) return longName;
+      const poiFull = [poiPayer.first_name, poiPayer.last_name].filter(Boolean).join(' ').trim();
+      if (poiFull) return poiFull;
+    }
+
+    // 2. Payer estándar de /v1/payments/{id}
+    const payer = detail.payer || {};
+    const payerFull = [payer.first_name, payer.last_name].filter(Boolean).join(' ').trim();
+    if (payerFull) return payerFull;
+
+    // 3. additional_info.payer
+    const addPayer = detail.additional_info && detail.additional_info.payer;
+    if (addPayer) {
+      const addFull = [addPayer.first_name, addPayer.last_name].filter(Boolean).join(' ').trim();
+      if (addFull) return addFull;
+    }
+
+    // 4. Nickname o titular de tarjeta
+    const nickname = String(payer.nickname || '').trim();
+    if (nickname && !/^\d+$/.test(nickname)) return nickname;
+    const holder = detail.card && detail.card.cardholder && String(detail.card.cardholder.name || '').trim();
+    if (holder) return holder;
+
+    // 5. Fallback por email (parte anterior a @ si parece un nombre legible)
+    const email = String(payer.email || '').trim();
+    if (email && email.indexOf('@') > 0) {
+      const handle = email.split('@')[0].replace(/[._-]+/g, ' ').trim();
+      if (handle && !/^\d+$/.test(handle) && !/^test/i.test(handle)) return handle;
+    }
+  }
+
+  // 6. Fallback desde columnas del CSV (cuando /v1/payments/{id} no existe para transferencias CVU/CBU)
+  const csvName = String((item && item.csvCounterpart) || '').trim();
+  if (csvName) {
+    if (csvName.indexOf('@') > 0) {
+      const handle = csvName.split('@')[0].replace(/[._-]+/g, ' ').trim();
+      if (handle) return handle;
+    }
+    return csvName;
+  }
+  return '';
+}
+
 function buildReadableTitle_(detail, item, isExpense) {
+  const payerName = !isExpense ? extractPayerName_(detail, item) : '';
   if (detail) {
     const desc = (detail.description || '').trim();
-    const isGenericDesc = !desc || /^(varios|transferencia|alquileres|cuotas|expensas|facturas|haberes|honorarios|préstamos|seguros)$/i.test(desc);
-    const payer = detail.payer || {};
-    const payerName = [payer.first_name, payer.last_name].filter(Boolean).join(' ').trim();
+    const isGenericDesc =
+      !desc ||
+      /^(varios|transferencia|transferencia recibida|transferencia de dinero|dinero recibido|ingreso de dinero|pago|cobro|alquileres|cuotas|expensas|facturas|haberes|honorarios|préstamos|prestamos|seguros)$/i.test(desc);
 
-    if (!isExpense && payerName && isGenericDesc) {
-      return 'Transferencia de ' + payerName;
+    if (!isExpense && payerName) {
+      return isGenericDesc ? ('Transferencia de ' + payerName) : (payerName + ' · ' + desc);
     }
     if (desc) return desc;
     const poi = detail.point_of_interaction;
     if (poi && poi.business_info && poi.business_info.branch) {
       return String(poi.business_info.branch).trim();
     }
-    if (!isExpense && payerName) {
-      return 'Transferencia de ' + payerName;
-    }
+  }
+  if (!isExpense && payerName) {
+    return 'Transferencia de ' + payerName;
   }
   if (item.paymentMethodType === 'bank_transfer' || item.rawDescription === 'payout') {
     return isExpense ? 'Transferencia enviada (MP)' : 'Transferencia recibida (MP)';

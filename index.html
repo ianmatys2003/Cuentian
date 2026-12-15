@@ -1316,6 +1316,7 @@
         error: null,
         ignoredClusterKeys: new Set(),
         linkingExternalId: null,
+        settlementParticipantOverrides: {},
       }
     };
 
@@ -6680,6 +6681,7 @@
       state.sync.items = [];
       state.sync.ignoredClusterKeys.clear();
       state.sync.linkingExternalId = null;
+      state.sync.settlementParticipantOverrides = {};
       if (!state.data.settings) state.data.settings = {};
       state.data.settings.tutorialSeen = true;
       state.data.settings.isDemoData = false;
@@ -6885,6 +6887,33 @@
       return `Persona ${idx + 1}`;
     }
 
+    function scoreParticipantNameMatch(participantName, transferTitle) {
+      const pNorm = normalizeMerchantKey(participantName || '');
+      const tNorm = normalizeMerchantKey(transferTitle || '');
+      if (!pNorm || !tNorm) return 0;
+
+      const pTokens = pNorm.split(' ').filter(w => w.length >= 2);
+      const tTokens = tNorm.split(' ').filter(w => w.length >= 2);
+      if (pTokens.length === 0 || tTokens.length === 0) return 0;
+
+      // Exact full phrase or token match
+      if (tNorm.includes(pNorm)) return 100;
+      let best = 0;
+      for (const pt of pTokens) {
+        for (const tt of tTokens) {
+          if (pt === tt) {
+            best = Math.max(best, 95);
+          } else if (pt.length >= 3 && tt.length >= 3 && (tt.startsWith(pt) || pt.startsWith(tt))) {
+            // Handles nicknames/abbreviations like "Sofi" <-> "Sofia", "Mati" <-> "Matias", "Fer" <-> "Fernando"
+            best = Math.max(best, 75);
+          } else if (pt.length >= 4 && tt.length >= 4 && (tt.includes(pt) || pt.includes(tt))) {
+            best = Math.max(best, 55);
+          }
+        }
+      }
+      return best;
+    }
+
     function detectOpenSplitSettlements(items) {
       const pendingIncomes = (items || []).filter(i => i.type === 'ingreso' && Number(i.amount) > 0);
       if (pendingIncomes.length === 0) return [];
@@ -6892,42 +6921,83 @@
       if (openSplits.length === 0) return [];
 
       const DAY_MS = 86400000;
-      const usedIncomeIds = new Set();
-      const matches = [];
+      const overrides = state.sync.settlementParticipantOverrides || {};
 
-      openSplits.forEach(tx => {
-        const txTs = txToDateTs(tx);
-        const unpaid = (tx.split && Array.isArray(tx.split.participants))
-          ? tx.split.participants.filter(p => !p.paid && Number(p.amount) > 0)
-          : [];
+      // Build and globally score all (income, tx, participant) candidate pairs
+      // so a stronger name match always wins instead of the first unpaid participant stealing the transfer.
+      const pairs = [];
+      pendingIncomes.forEach(inc => {
+        const iAmt = Math.round(Number(inc.amount) || 0);
+        const incTs = syncDateToTs(inc.date);
 
-        unpaid.forEach(part => {
-          const pAmt = Math.round(Number(part.amount) || 0);
-          const pNameNorm = normalizeMerchantKey(part.name || '');
+        openSplits.forEach(tx => {
+          const txTs = txToDateTs(tx);
+          const diffDays = (incTs - txTs) / DAY_MS;
+          if (diffDays < -1 || diffDays > 30) return;
 
-          const candidates = pendingIncomes.filter(inc => {
-            if (usedIncomeIds.has(inc.externalId)) return false;
-            const iAmt = Math.round(Number(inc.amount) || 0);
-            const diffDays = (syncDateToTs(inc.date) - txTs) / DAY_MS;
-            const amountClose = Math.abs(iAmt - pAmt) / Math.max(1, pAmt) <= 0.03;
-            return amountClose && diffDays >= -1 && diffDays <= 30;
+          const unpaid = (tx.split && Array.isArray(tx.split.participants))
+            ? tx.split.participants.filter(p => !p.paid && Number(p.amount) > 0)
+            : [];
+          const eligibleForAmount = unpaid.filter(p => {
+            const pAmt = Math.round(Number(p.amount) || 0);
+            return Math.abs(iAmt - pAmt) / Math.max(1, pAmt) <= 0.03;
           });
+          if (eligibleForAmount.length === 0) return;
 
-          if (candidates.length === 0) return;
-          candidates.sort((a, b) => {
-            const aName = pNameNorm && normalizeMerchantKey(a.title || '').includes(pNameNorm) ? 1 : 0;
-            const bName = pNameNorm && normalizeMerchantKey(b.title || '').includes(pNameNorm) ? 1 : 0;
-            return bName - aName;
+          const overrideKey = `${tx.id}:${inc.externalId}`;
+          const forcedPartId = overrides[overrideKey] || null;
+
+          eligibleForAmount.forEach(part => {
+            const pAmt = Math.round(Number(part.amount) || 0);
+            const amountDiffPct = Math.abs(iAmt - pAmt) / Math.max(1, pAmt);
+            const isForced = forcedPartId && forcedPartId === part.id;
+            const nameScore = scoreParticipantNameMatch(part.name, inc.title);
+            pairs.push({
+              tx,
+              participant: part,
+              income: inc,
+              eligibleParticipants: eligibleForAmount,
+              overrideKey,
+              isForced: Boolean(isForced),
+              nameScore,
+              amountDiffPct,
+              absDiffDays: Math.abs(diffDays),
+            });
           });
-
-          const best = candidates[0];
-          const key = `settle:${tx.id}:${part.id}:${best.externalId}`;
-          if (state.sync.ignoredClusterKeys.has(key)) return;
-
-          usedIncomeIds.add(best.externalId);
-          matches.push({ key, tx, participant: part, income: best });
         });
       });
+
+      pairs.sort((a, b) => {
+        if (b.isForced !== a.isForced) return (b.isForced ? 1 : 0) - (a.isForced ? 1 : 0);
+        if (b.nameScore !== a.nameScore) return b.nameScore - a.nameScore;
+        if (a.amountDiffPct !== b.amountDiffPct) return a.amountDiffPct - b.amountDiffPct;
+        return a.absDiffDays - b.absDiffDays;
+      });
+
+      const usedIncomeIds = new Set();
+      const usedPartKeys = new Set();
+      const matches = [];
+
+      for (const pair of pairs) {
+        if (usedIncomeIds.has(pair.income.externalId)) continue;
+        const partKey = `${pair.tx.id}:${pair.participant.id}`;
+        if (usedPartKeys.has(partKey)) continue;
+
+        const key = `settle:${pair.tx.id}:${pair.income.externalId}`;
+        if (state.sync.ignoredClusterKeys.has(key)) continue;
+
+        usedIncomeIds.add(pair.income.externalId);
+        usedPartKeys.add(partKey);
+        matches.push({
+          key,
+          overrideKey: pair.overrideKey,
+          tx: pair.tx,
+          participant: pair.participant,
+          income: pair.income,
+          nameScore: pair.nameScore,
+          eligibleParticipants: pair.eligibleParticipants,
+        });
+      }
 
       return matches;
     }
@@ -6947,6 +7017,9 @@
         m.tx.split.closedAt = new Date().toISOString();
       }
 
+      if (state.sync.settlementParticipantOverrides && m.overrideKey) {
+        delete state.sync.settlementParticipantOverrides[m.overrideKey];
+      }
       finalizeSyncItemStatus(m.income.externalId, 'approved');
       saveState();
       renderApp();
@@ -7237,10 +7310,25 @@
             </div>
             <span class="font-display font-bold text-[15px] text-forest tabular-nums shrink-0">+${formatARS(m.income.amount)}</span>
           </div>
+          ${m.eligibleParticipants && m.eligibleParticipants.length > 1 ? `
+            <div class="space-y-1">
+              <span class="block text-[10px] font-semibold text-stone">${m.nameScore > 0 ? 'Persona detectada (podés cambiarla):' : 'No pudimos confirmar el nombre · Elegí quién pagó:'}</span>
+              <div class="flex flex-wrap gap-1.5">
+                ${m.eligibleParticipants.map(p => {
+                  const selected = p.id === m.participant.id;
+                  return `
+                    <button type="button" data-settle-pick-key="${escapeHTML(m.overrideKey)}" data-settle-pick-part="${escapeHTML(p.id)}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${selected ? 'bg-terracotta text-white border-terracotta shadow-sm' : 'bg-surface text-ink border-hairline hover:border-terracotta/50'}">
+                      ${escapeHTML(p.name)}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
           <div class="flex items-center gap-1.5">
             <button type="button" data-settle-confirm="${escapeHTML(m.key)}" class="flex-1 py-2 px-3 rounded-xl bg-slatecta hover:bg-ink text-white text-[11.5px] font-semibold transition-colors inline-flex items-center justify-center gap-1.5">
               <i data-lucide="check" class="w-3.5 h-3.5"></i>
-              <span>Marcar pagado ✓</span>
+              <span>Marcar pagado (${escapeHTML(m.participant.name)}) ✓</span>
             </button>
             <button type="button" data-cluster-ignore="${escapeHTML(m.key)}" class="py-2 px-3 rounded-xl bg-surface border border-hairline text-stone hover:text-ink text-[11.5px] font-semibold transition-colors">
               Ignorar
@@ -7394,6 +7482,13 @@
 
       listEl.innerHTML = openSettlementsHtml + clustersHtml + itemsHtml;
 
+      listEl.querySelectorAll('[data-settle-pick-part]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          if (!state.sync.settlementParticipantOverrides) state.sync.settlementParticipantOverrides = {};
+          state.sync.settlementParticipantOverrides[btn.dataset.settlePickKey] = btn.dataset.settlePickPart;
+          renderSyncInboxModal();
+        });
+      });
       listEl.querySelectorAll('[data-settle-confirm]').forEach(btn => {
         btn.addEventListener('click', () => confirmOpenSplitSettlement(btn.dataset.settleConfirm));
       });
@@ -8007,6 +8102,7 @@
         state.expandedSplitRows.clear();
         state.sync.ignoredClusterKeys.clear();
         state.sync.linkingExternalId = null;
+        state.sync.settlementParticipantOverrides = {};
         seedDemoSyncItemsIfNeeded();
         saveState();
         closeModalById('settings-modal');
