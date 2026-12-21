@@ -21,8 +21,10 @@
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
 
   <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script>
+    // Si el CDN no carga, la app igual tiene que arrancar
+    window.tailwind = window.tailwind || {};
     tailwind.config = {
       theme: {
         extend: {
@@ -52,7 +54,10 @@
   </script>
 
   <!-- Lucide Icons CDN -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/lucide@1.94.0/dist/umd/lucide.min.js"></script>
+  <script>
+    window.lucide = window.lucide || { createIcons() {} };
+  </script>
 
   <style>
     * {
@@ -221,7 +226,7 @@
       <div class="flex items-center justify-between gap-1.5">
         <!-- Editorial Brand Mark & Wordmark -->
         <button id="btn-brand-home" type="button" class="flex items-center gap-1.5 shrink-0 focus:outline-none">
-          <img src="./icon-180.png?v=15" alt="" class="w-5 h-5 sm:w-6 sm:h-6 rounded-[6px] shrink-0 object-cover shadow-[0_1px_3px_rgba(13,59,54,0.28)]" />
+          <img src="./icon-180.png" alt="" class="w-5 h-5 sm:w-6 sm:h-6 rounded-[6px] shrink-0 object-cover shadow-[0_1px_3px_rgba(13,59,54,0.28)]" />
           <span class="flex items-baseline gap-0.5 whitespace-nowrap">
             <span class="font-serif text-[20px] sm:text-[22px] leading-none tracking-tight text-ink">Cuentian</span>
             <span class="w-1.5 h-1.5 rounded-full bg-forest inline-block mb-0.5 shrink-0"></span>
@@ -862,6 +867,9 @@
             </button>
             <input id="input-import-json" type="file" accept="application/json,.json" class="hidden" />
           </div>
+          <button id="btn-export-damaged" type="button" class="hidden w-full py-2.5 px-3 rounded-xl bg-[#FFF7ED] border border-[#FED7AA] text-terracotta text-[11.5px] font-semibold hover:bg-[#FFEDD5] transition-colors">
+            Descargar copia de datos dañados
+          </button>
           <div class="grid grid-cols-2 gap-2">
             <button id="btn-clear-data" type="button" class="py-2.5 px-3 rounded-xl bg-[#FFF7ED] border border-[#FED7AA] text-terracotta text-[11.5px] font-semibold hover:bg-[#FFEDD5] transition-colors">
               Empezar en cero
@@ -1009,11 +1017,10 @@
     ];
     const MONTH_SHORT = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
-    const SELECTABLE_MONTHS = [
-      '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11',
-      '2026-12',
-      '2027-01', '2027-02', '2027-03', '2027-04', '2027-05', '2027-06'
-    ];
+    const DEMO_MONTH = '2026-12';
+    const FIRST_SELECTABLE_MONTH = '2026-06';
+    // Se completa con rebuildSelectableMonths(): desde el primer movimiento hasta 12 meses después de hoy
+    const SELECTABLE_MONTHS = [];
 
     const CATEGORY_ICONS = [
       'utensils', 'car', 'ticket', 'zap', 'shopping-bag', 'tag', 'home', 'heart-pulse',
@@ -1236,7 +1243,7 @@
 
     const state = {
       activeTab: 'inicio',          // 'inicio' | 'movimientos' | 'analisis' | 'cuotas' | 'fijos'
-      selectedMonthIndex: 6,        // Defaults to 2026-12 (Diciembre 2026)
+      selectedMonthIndex: 0,        // Set by loadState(): current month (or DEMO_MONTH in demo mode)
       homeComparePrev: false,       // Opt-in previous-month dashed line on Home cumulative curve
       homeChartFilter: 'ambos',     // 'ambos' | 'contado' | 'tarjeta'
       data: createDemoData(),
@@ -1314,6 +1321,7 @@
         loading: false,
         lastFetchedAt: 0,
         error: null,
+        health: null,               // { lastReportAt, lastError } informado por el puente
         ignoredClusterKeys: new Set(),
         linkingExternalId: null,
         settlementParticipantOverrides: {},
@@ -1422,29 +1430,115 @@
       return parsed;
     }
 
-    function loadState() {
+    const BACKUP_KEY = `${STORAGE_KEY}_backup`;        // Copia diaria de la última carga válida
+    const DAMAGED_KEY = `${STORAGE_KEY}_damaged`;      // Datos ilegibles, conservados para poder recuperarlos
+    let saveErrorShown = false;
+
+    function parseStoredData(raw) {
+      if (!raw) return null;
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && Array.isArray(parsed.transactions) && Array.isArray(parsed.fixedBills)) {
-            state.data = migrateLoadedData(parsed);
-            saveState();
-            return;
-          }
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.transactions) && Array.isArray(parsed.fixedBills)) {
+          return migrateLoadedData(parsed);
         }
       } catch (e) {
-        // Fallback to demo data
+        // Datos ilegibles
       }
-      state.data = createDemoData();
+      return null;
+    }
+
+    // Devuelve un aviso para mostrar al usuario, o null si todo cargó bien
+    function loadState() {
+      let raw = null;
+      let backupRaw = null;
+      try {
+        raw = localStorage.getItem(STORAGE_KEY);
+        backupRaw = localStorage.getItem(BACKUP_KEY);
+      } catch (e) {
+        state.data = createDemoData();
+        rebuildSelectableMonths();
+        selectMonth(DEMO_MONTH);
+        return 'No se puede acceder al almacenamiento: los cambios no se van a guardar';
+      }
+
+      let notice = null;
+      const loaded = parseStoredData(raw);
+      if (loaded) {
+        state.data = loaded;
+        writeDailyBackup(raw);
+      } else if (raw !== null || backupRaw !== null) {
+        // Nunca pisar datos ilegibles con la demo
+        if (raw !== null) {
+          try {
+            localStorage.setItem(DAMAGED_KEY, raw);
+          } catch (e) {
+            // Sin espacio para la copia: igual se intenta recuperar el respaldo
+          }
+        }
+        const recovered = parseStoredData(backupRaw);
+        state.data = recovered || createDemoData();
+        if (recovered) {
+          notice = 'Tus datos estaban dañados: se recuperó la última copia diaria';
+        } else {
+          Object.assign(state.data, { transactions: [], fixedBills: [], contacts: [], paidCardCycles: {} });
+          Object.assign(state.data.settings, { isDemoData: false, tutorialSeen: true });
+          notice = 'Tus datos están dañados: descargá la copia desde Ajustes';
+        }
+      } else {
+        state.data = createDemoData();
+      }
+
       saveState();
+      const today = getTodayISO();
+      const isDemo = Boolean(state.data.settings && state.data.settings.isDemoData);
+      selectMonth(isDemo ? DEMO_MONTH : today.slice(0, 7));
+      if (!isDemo) setAnalisisDatesToToday();
+      return notice;
+    }
+
+    function setAnalisisDatesToToday() {
+      const today = getTodayISO();
+      const monthKey = today.slice(0, 7);
+      state.analisis.day = Number(today.slice(8, 10));
+      state.analisis.year = Number(today.slice(0, 4));
+      state.analisis.rangeFrom = `${monthKey}-01`;
+      state.analisis.rangeTo = `${monthKey}-${String(getDaysInMonth(monthKey)).padStart(2, '0')}`;
+    }
+
+    function writeDailyBackup(raw) {
+      try {
+        const dateKey = `${BACKUP_KEY}_date`;
+        if (localStorage.getItem(dateKey) === getTodayISO()) return;
+        localStorage.setItem(BACKUP_KEY, raw);
+        localStorage.setItem(dateKey, getTodayISO());
+      } catch (e) {
+        // La copia diaria es opcional: no bloquea la carga
+      }
     }
 
     function saveState() {
+      rebuildSelectableMonths();
+      const payload = JSON.stringify(state.data);
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state.data));
+        localStorage.setItem(STORAGE_KEY, payload);
+        saveErrorShown = false;
+        return true;
       } catch (e) {
-        // Ignore storage quota errors
+        // Sin espacio: se libera la copia diaria y se reintenta
+        try {
+          localStorage.removeItem(BACKUP_KEY);
+          localStorage.removeItem(`${BACKUP_KEY}_date`);
+          localStorage.setItem(STORAGE_KEY, payload);
+          saveErrorShown = false;
+          return true;
+        } catch (err) {
+          if (!saveErrorShown) {
+            saveErrorShown = true;
+            // Diferido para que no lo tape el aviso de "Guardado"
+            setTimeout(() => showToast('No se pudo guardar: exportá un respaldo desde Ajustes', { error: true }), 100);
+          }
+          return false;
+        }
       }
     }
 
@@ -1480,7 +1574,38 @@
     }
 
     function getSelectedMonthKey() {
-      return SELECTABLE_MONTHS[state.selectedMonthIndex];
+      return SELECTABLE_MONTHS[state.selectedMonthIndex] || getTodayISO().slice(0, 7);
+    }
+
+    // Mantiene seleccionado el mismo mes aunque la lista crezca
+    function rebuildSelectableMonths() {
+      const selected = SELECTABLE_MONTHS[state.selectedMonthIndex];
+      const thisMonth = getTodayISO().slice(0, 7);
+      let first = FIRST_SELECTABLE_MONTH < thisMonth ? FIRST_SELECTABLE_MONTH : thisMonth;
+      let last = addMonths(thisMonth, 12);
+      for (const t of (state.data.transactions || [])) {
+        for (const mk of [t.month, t.purchaseMonth]) {
+          if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(mk || '')) continue;
+          if (mk < first) first = mk;
+          if (mk > last) last = mk;
+        }
+      }
+      SELECTABLE_MONTHS.length = 0;
+      for (let mk = first; mk <= last; mk = addMonths(mk, 1)) SELECTABLE_MONTHS.push(mk);
+      selectMonth(selected || thisMonth);
+    }
+
+    function selectMonth(monthKey) {
+      const idx = SELECTABLE_MONTHS.indexOf(monthKey);
+      state.selectedMonthIndex = idx >= 0 ? idx : Math.max(0, SELECTABLE_MONTHS.indexOf(getTodayISO().slice(0, 7)));
+    }
+
+    // Días transcurridos del mes: el mes en curso cuenta hasta hoy (o hasta el último movimiento si es posterior)
+    function getElapsedDaysInMonth(monthKey, lastTxDay = 1) {
+      const today = getTodayISO();
+      const total = getDaysInMonth(monthKey);
+      if (monthKey !== today.slice(0, 7)) return total;
+      return Math.min(total, Math.max(Number(today.slice(8, 10)), lastTxDay));
     }
 
     function formatMonthLabel(monthKey) {
@@ -1676,7 +1801,7 @@
       const paidCount = participants.filter(p => p.paid).length;
       const totalPeople = participants.length;
       const pendingPeople = totalPeople - paidCount;
-      const totalBill = tx.installments > 1 ? Math.round(tx.amount * tx.installments) : tx.amount;
+      const totalBill = tx.installments > 1 ? getPlanTotal(tx) : tx.amount;
       const myShare = Math.max(0, Number(tx.split.myShare ?? (totalBill - totalOwed)));
       return {
         totalBill,
@@ -1733,6 +1858,18 @@
       return null;
     }
 
+    // Reparte un total en cuotas enteras; la primera absorbe la diferencia para que la suma dé exacta
+    function getInstallmentPart(total, count, number) {
+      const base = Math.floor(total / count);
+      return number === 1 ? total - base * (count - 1) : base;
+    }
+
+    // planTotal existe desde v33; los planes anteriores se siguen calculando como cuota × cantidad
+    function getPlanTotal(tx) {
+      const inst = Math.max(1, Number(tx.installments) || 1);
+      return Number(tx.planTotal) > 0 ? Number(tx.planTotal) : Math.round(tx.amount * inst);
+    }
+
     function getMyExpenseAmount(tx) {
       if (!tx) return 0;
       if (tx.type !== 'gasto') return Number(tx.amount) || 0;
@@ -1740,7 +1877,10 @@
       if (rootTx && rootTx.split) {
         const inst = Math.max(1, Number(tx.installments) || 1);
         const rawShare = Math.max(0, Number(rootTx.split.myShare) || 0);
-        return inst > 1 ? Math.round(rawShare / inst) : rawShare;
+        if (inst <= 1) return rawShare;
+        return Number(tx.planTotal) > 0
+          ? getInstallmentPart(rawShare, inst, Number(tx.currentInstallment) || 1)
+          : Math.round(rawShare / inst);
       }
       return Number(tx.amount) || 0;
     }
@@ -1942,13 +2082,13 @@
         .reduce((acc, t) => acc + (t.type === 'ingreso' ? -t.amount : t.amount), 0);
     }
 
-    function showToast(message) {
+    function showToast(message, { error = false } = {}) {
       const container = document.getElementById('toast-container');
       const toast = document.createElement('div');
       toast.className = 'pointer-events-auto flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-ink text-paper text-xs font-semibold shadow-lg transition-all duration-300 translate-y-[-8px] opacity-0';
       toast.innerHTML = `
-        <span class="w-4 h-4 rounded-full bg-forest text-white flex items-center justify-center shrink-0">
-          <i data-lucide="check" class="w-2.5 h-2.5 stroke-[3]"></i>
+        <span class="w-4 h-4 rounded-full ${error ? 'bg-terracotta' : 'bg-forest'} text-white flex items-center justify-center shrink-0">
+          <i data-lucide="${error ? 'x' : 'check'}" class="w-2.5 h-2.5 stroke-[3]"></i>
         </span>
         <span>${escapeHTML(message)}</span>
       `;
@@ -1964,7 +2104,7 @@
       setTimeout(() => {
         toast.classList.add('translate-y-[-8px]', 'opacity-0');
         setTimeout(() => toast.remove(), 300);
-      }, 2800);
+      }, error ? 7000 : 2800);
     }
 
     // =========================================================================
@@ -2263,7 +2403,7 @@
           const lastAt = syncCfg.lastSyncAt ? new Date(syncCfg.lastSyncAt) : null;
           const lastLabel = isDemoInbox
             ? 'Demo interactiva'
-            : (lastAt && !Number.isNaN(lastAt.getTime())
+            : getSyncWarning() || (lastAt && !Number.isNaN(lastAt.getTime())
                 ? `Últ. sync ${String(lastAt.getHours()).padStart(2, '0')}:${String(lastAt.getMinutes()).padStart(2, '0')}`
                 : 'Conectado');
           const isSyncing = Boolean(state.sync.loading);
@@ -2655,7 +2795,7 @@
                   ${!useCardBankMode && isSharedExpense ? `<span class="text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-paper text-stone border border-hairline tabular-nums">Tu parte (de ${formatCompactARS(splitMetrics.totalBill)})</span>` : ''}
                   ${tx.isFixed ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#F0FDFA] text-forest border border-[#CCFBF1]">Fijo</span>` : ''}
                   ${isCardRefund ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#ECFDF5] text-forest border border-[#A7F3D0]">Devolución</span>` : ''}
-                  ${hasInstallments ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#FFF7ED] text-terracotta border border-[#FED7AA] tabular-nums">Cuota ${tx.currentInstallment}/${tx.installments} · Total ${formatCompactARS(displayAmount * tx.installments)}</span>` : ''}
+                  ${hasInstallments ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#FFF7ED] text-terracotta border border-[#FED7AA] tabular-nums">Cuota ${tx.currentInstallment}/${tx.installments} · Total ${formatCompactARS(displayAmount === tx.amount ? getPlanTotal(tx) : splitMetrics.myShare)}</span>` : ''}
                   ${postCloseHint ? `<span class="text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-paper text-stone border border-hairline tabular-nums">${postCloseHint}</span>` : ''}
                   ${tags.map(tg => `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-paper text-stone border border-hairline">#${escapeHTML(tg)}</span>`).join('')}
                 </div>
@@ -3183,8 +3323,8 @@
                   const cat = getCategoryById(tx.category);
                   const pct = Math.round((tx.currentInstallment / tx.installments) * 100);
                   const remainingCount = tx.installments - tx.currentInstallment;
-                  const remainingAmount = tx.amount * (remainingCount + 1);
-                  const totalPurchase = tx.amount * tx.installments;
+                  const totalPurchase = getPlanTotal(tx);
+                  const remainingAmount = tx.currentInstallment === 1 ? totalPurchase : tx.amount * (remainingCount + 1);
                   const endMonthKey = addMonths(tx.month, remainingCount);
                   const endMonthLabel = `${formatMonthShort(endMonthKey)} ${endMonthKey.slice(0, 4)}`;
                   const purchaseHint = tx.purchaseMonth
@@ -3493,7 +3633,7 @@
         const prevKeys = [addMonths(monthKey, -5), addMonths(monthKey, -4), addMonths(monthKey, -3)];
         const currentTxs = state.data.transactions.filter(t => keys.includes(getTxAnalisisMonth(t)));
         const prevTxs = state.data.transactions.filter(t => prevKeys.includes(getTxAnalisisMonth(t)));
-        const daysCount = keys.reduce((acc, k) => acc + getDaysInMonth(k), 0);
+        const daysCount = keys.reduce((acc, k) => acc + getElapsedDaysInMonth(k), 0);
         const [y0] = keys[0].split('-');
         const [y2] = keys[2].split('-');
         const label = y0 === y2
@@ -3580,7 +3720,7 @@
         const prevTxs = state.data.transactions.filter(t => prevKeys.includes(getTxAnalisisMonth(t)));
         const activeMonths = new Set(currentTxs.filter(t => t.type === 'gasto').map(t => getTxAnalisisMonth(t)));
         const daysCount = activeMonths.size > 0
-          ? Array.from(activeMonths).reduce((acc, k) => acc + getDaysInMonth(k), 0)
+          ? Array.from(activeMonths).reduce((acc, k) => acc + getElapsedDaysInMonth(k), 0)
           : 365;
 
         return {
@@ -3602,7 +3742,7 @@
       const prevTxs = state.data.transactions.filter(t => getTxAnalisisMonth(t) === prevMonthKey);
       const totalDays = getDaysInMonth(monthKey);
       const maxDayInMonth = currentTxs.reduce((m, t) => Math.max(m, getTxSpendingDay(t, totalDays)), 1);
-      const daysCount = monthKey === '2026-12' ? Math.max(18, maxDayInMonth) : totalDays;
+      const daysCount = getElapsedDaysInMonth(monthKey, maxDayInMonth);
 
       return {
         period: 'mes',
@@ -3679,7 +3819,9 @@
         const effDayTxs = dayStats.effTxs;
         const monthAllTxs = state.data.transactions.filter(t => getTxAnalisisMonth(t) === monthKey);
         const monthStats = computePeriodStats(monthAllTxs);
-        const monthDays = monthKey === '2026-12' ? 18 : getDaysInMonth(monthKey);
+        const totalMonthDays = getDaysInMonth(monthKey);
+        const lastTxDay = monthAllTxs.reduce((m, t) => Math.max(m, getTxSpendingDay(t, totalMonthDays)), 1);
+        const monthDays = getElapsedDaysInMonth(monthKey, lastTxDay);
         const monthDailyAvg = Math.round(monthStats.gastoNeto / Math.max(1, monthDays));
         const maxBar = Math.max(dayStats.gastoNeto, monthDailyAvg, 1);
         const dayPct = Math.round((dayStats.gastoNeto / maxBar) * 100);
@@ -4275,7 +4417,7 @@
           state.selectedMonthIndex = nextIdx;
         }
       } else if (p === 'anio') {
-        state.analisis.year = Math.min(2028, Math.max(2025, state.analisis.year + delta));
+        state.analisis.year = Math.min(new Date().getFullYear() + 2, Math.max(2025, state.analisis.year + delta));
       }
       state.analisis.selectedCategory = null;
       renderApp();
@@ -5159,7 +5301,7 @@
       if (count <= 1) {
         preview.textContent = amt > 0 ? `1 pago de ${formatARS(amt)}` : '1 pago en resumen';
       } else if (amt > 0) {
-        preview.textContent = `${count} cuotas de ${formatARS(Math.round(amt / count))} / mes`;
+        preview.textContent = `${count} cuotas de ${formatARS(getInstallmentPart(Math.round(amt), count, count))} / mes`;
       } else {
         preview.textContent = `${count} cuotas`;
       }
@@ -5288,13 +5430,13 @@
           state.txModal.currency = 'USD';
           state.txModal.fxType = tx.fxType || fx.preferredRateType || 'tarjeta';
           state.txModal.fxRate = Number(tx.fxRate) || getFxRateValue(state.txModal.fxType);
-          const totalUsd = instCount > 1 ? Number((tx.usdAmount * instCount).toFixed(2)) : tx.usdAmount;
+          const totalUsd = instCount > 1 ? (Number(tx.planTotalUsd) || Number((tx.usdAmount * instCount).toFixed(2))) : tx.usdAmount;
           amountEl.value = totalUsd;
         } else {
           state.txModal.currency = 'ARS';
           state.txModal.fxType = fx.preferredRateType || 'tarjeta';
           state.txModal.fxRate = getFxRateValue(state.txModal.fxType);
-          amountEl.value = instCount > 1 ? Math.round(tx.amount * instCount) : tx.amount;
+          amountEl.value = instCount > 1 ? getPlanTotal(tx) : tx.amount;
         }
 
         const isPresetInst = [1, 3, 6, 12].includes(instCount);
@@ -5431,7 +5573,8 @@
       const matchedCard = paymentMethod && paymentMethod !== 'contado' ? getCardById(paymentMethod) : null;
       const cleanPay = matchedCard ? matchedCard.id : 'contado';
       const cleanInst = (cleanType === 'gasto' && cleanPay !== 'contado') ? Math.max(1, Math.min(48, Number(installments) || 1)) : 1;
-      const monthlyAmount = Math.round(totalAmount / cleanInst);
+      const planTotal = Math.round(totalAmount);
+      const monthlyAmount = getInstallmentPart(planTotal, cleanInst, cleanInst);
       const cats = getCategories();
       const validCat = cats.some(c => c.id === category) ? category : (detectCategoryFromTitle(title) || cats[0]?.id || 'otros');
       const cleanCat = cleanType === 'ingreso' ? 'ingresos' : validCat;
@@ -5458,7 +5601,9 @@
           billingOffset,
           title,
           category: cleanCat,
-          amount: monthlyAmount,
+          amount: getInstallmentPart(planTotal, cleanInst, i + 1),
+          planTotal: cleanInst > 1 ? planTotal : undefined,
+          planTotalUsd: cleanInst > 1 && isUsd ? Number(usdTotal) : undefined,
           currency: isUsd ? 'USD' : 'ARS',
           usdAmount: perInstUsd,
           fxRate: isUsd ? Math.round(Number(fxRate)) : undefined,
@@ -5569,6 +5714,7 @@
           );
 
           if (isLegacyMidPlan && unchangedSchedule) {
+            // Planes viejos sin fecha de compra: siguen con cuota × cantidad
             const newMonthly = Math.round(totalAmount / oldInst);
             const newCat = state.txModal.type === 'ingreso' ? 'ingresos' : state.txModal.category;
             const perInstUsd = isUsd ? Number((usdTotal / oldInst).toFixed(2)) : undefined;
@@ -6303,6 +6449,9 @@
       renderSettingsCategoriesList();
       renderSettingsFxSection();
       renderSettingsSyncSection();
+      let hasDamaged = false;
+      try { hasDamaged = localStorage.getItem(DAMAGED_KEY) !== null; } catch (e) {}
+      document.getElementById('btn-export-damaged').classList.toggle('hidden', !hasDamaged);
       openModalById('settings-modal');
       lucide.createIcons();
     }
@@ -6546,7 +6695,7 @@
       `).join('');
 
       const iconHtml = stepData.iconType === 'logo'
-        ? `<img src="./icon-180.png?v=15" alt="Cuentian" class="w-10 h-10 rounded-xl shrink-0 object-cover shadow-sm" />`
+        ? `<img src="./icon-180.png" alt="Cuentian" class="w-10 h-10 rounded-xl shrink-0 object-cover shadow-sm" />`
         : `<div class="w-10 h-10 rounded-xl border ${stepData.iconWrap} flex items-center justify-center shrink-0"><i data-lucide="${stepData.icon}" class="w-5 h-5 stroke-[2]"></i></div>`;
 
       const tipText = stepData.demoTip ? (isDemo ? stepData.demoTip : null) : stepData.tip;
@@ -6656,7 +6805,7 @@
       state.tutorial.isOpen = true;
       state.tutorial.step = startStep;
       if (state.data.settings && state.data.settings.isDemoData) {
-        state.selectedMonthIndex = 6; // 2026-12 so demo data screens are populated
+        selectMonth(DEMO_MONTH); // so demo data screens are populated
       }
       renderTutorialModal();
       openModalById('tutorial-modal');
@@ -6690,12 +6839,8 @@
       state.expandedPendingCards.clear();
       state.expandedSplitRows.clear();
 
-      const now = new Date();
-      const todayMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      const todayMonthIdx = SELECTABLE_MONTHS.indexOf(todayMonthKey);
-      if (todayMonthIdx >= 0) {
-        state.selectedMonthIndex = todayMonthIdx;
-      }
+      selectMonth(getTodayISO().slice(0, 7));
+      setAnalisisDatesToToday();
       state.activeTab = 'inicio';
 
       saveState();
@@ -6715,6 +6860,13 @@
       if (!state.data.settings) state.data.settings = {};
       if (!state.data.settings.sync) state.data.settings.sync = createDefaultSync();
       return state.data.settings.sync;
+    }
+
+    // El respaldo se comparte y se guarda fuera del teléfono: nunca incluir SYNC_SECRET
+    function buildBackupPayload() {
+      const copy = JSON.parse(JSON.stringify(state.data));
+      if (copy.settings && copy.settings.sync) copy.settings.sync.secret = '';
+      return JSON.stringify(copy, null, 2);
     }
 
     function isSyncConfigured() {
@@ -6737,14 +6889,12 @@
     function parseSyncItemDate(dateStr) {
       const m = String(dateStr || '').match(/^(\d{4}-\d{2})-(\d{2})/);
       if (m) {
-        const monthKey = SELECTABLE_MONTHS.includes(m[1]) ? m[1] : getSelectedMonthKey();
+        const monthKey = m[1];
         const day = Math.min(getDaysInMonth(monthKey), Math.max(1, Number(m[2]) || 1));
         return { monthKey, day };
       }
-      const now = new Date();
-      const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      const monthKey = SELECTABLE_MONTHS.includes(todayKey) ? todayKey : getSelectedMonthKey();
-      return { monthKey, day: now.getDate() };
+      const today = getTodayISO();
+      return { monthKey: today.slice(0, 7), day: Number(today.slice(8, 10)) };
     }
 
     function resolvePaymentMethodForSyncItem(item) {
@@ -6766,6 +6916,16 @@
       });
     }
 
+    // Aviso corto si el puente dejó de traer movimientos (null = todo bien)
+    function getSyncWarning() {
+      if (state.sync.error) return 'Sin conexión con el puente';
+      const h = state.sync.health;
+      if (!h) return null;
+      if (h.lastError) return 'El puente tiene un error';
+      const hours = h.lastReportAt ? (Date.now() - new Date(h.lastReportAt).getTime()) / 3600000 : 0;
+      return hours > 24 ? `Sin datos de MP hace ${Math.max(1, Math.floor(hours / 24))} d` : null;
+    }
+
     async function fetchSyncInbox({ silent = true, triggerSyncNow = false } = {}) {
       if (!isSyncConfigured() || state.sync.loading) return null;
       state.sync.loading = true;
@@ -6780,6 +6940,7 @@
         }
         state.sync.items = filterUnprocessedSyncItems(json.items);
         state.sync.lastFetchedAt = Date.now();
+        state.sync.health = json.health || null;
         getSyncSettings().lastSyncAt = new Date().toISOString();
         saveState();
         renderApp();
@@ -7029,6 +7190,13 @@
         : `Pagado ✓: ${part.name} en ${m.tx.title}`);
     }
 
+    // Única fuente de clusters para mostrar y confirmar: excluye transferencias ya asignadas a cobros abiertos
+    function getInboxClusters() {
+      const items = state.sync.items || [];
+      const settledIncomeIds = new Set(detectOpenSplitSettlements(items).map(m => m.income.externalId));
+      return detectSharedClusters(items, settledIncomeIds);
+    }
+
     function detectSharedClusters(items, excludeIncomeIds = new Set()) {
       const pendingIncomes = (items || []).filter(i => i.type === 'ingreso' && Number(i.amount) > 0 && !excludeIncomeIds.has(i.externalId));
       if (pendingIncomes.length === 0) return [];
@@ -7198,7 +7366,7 @@
     }
 
     function confirmSharedCluster(clusterKey) {
-      const clusters = detectSharedClusters(state.sync.items || []);
+      const clusters = getInboxClusters();
       const cluster = clusters.find(c => c.key === clusterKey);
       if (!cluster || cluster.kind !== 'matched_expense') return;
 
@@ -7292,7 +7460,6 @@
       }
 
       const openSettlements = detectOpenSplitSettlements(items);
-      const settledIncomeIds = new Set(openSettlements.map(m => m.income.externalId));
       const openSettlementsHtml = openSettlements.map(m => `
         <div class="rounded-2xl bg-[#FFF7ED] border border-[#FED7AA] p-3.5 space-y-2.5">
           <div class="flex items-start justify-between gap-2">
@@ -7337,7 +7504,7 @@
         </div>
       `).join('');
 
-      const clusters = detectSharedClusters(items, settledIncomeIds);
+      const clusters = getInboxClusters();
       const clustersHtml = clusters.map(c => {
         if (c.kind === 'matched_expense') {
           return `
@@ -7503,7 +7670,7 @@
       });
       listEl.querySelectorAll('[data-cluster-link-tx]').forEach(btn => {
         btn.addEventListener('click', () => {
-          const cluster = detectSharedClusters(state.sync.items || []).find(c => c.key === btn.dataset.clusterKey);
+          const cluster = getInboxClusters().find(c => c.key === btn.dataset.clusterKey);
           if (!cluster) return;
           const res = attachReimbursementsToExistingTx(btn.dataset.clusterLinkTx, cluster.incomes);
           if (!res) return;
@@ -7562,7 +7729,9 @@
         if (s.lastSyncAt) {
           const dt = new Date(s.lastSyncAt);
           const hhmm = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
-          metaEl.textContent = `Última consulta: hoy ${hhmm}`;
+          const isToday = dt.toDateString() === new Date().toDateString();
+          const detail = (state.sync.health && state.sync.health.lastError) || state.sync.error || getSyncWarning();
+          metaEl.textContent = `Última consulta: ${isToday ? 'hoy' : `${dt.getDate()}/${dt.getMonth() + 1}`} ${hhmm}${detail ? ` · ${detail}` : ''}`;
           metaEl.classList.remove('hidden');
         } else {
           metaEl.classList.add('hidden');
@@ -7645,6 +7814,23 @@
     // 14. IPHONE SHORTCUTS DEEP-LINK HANDLER (URLSearchParams)
     // =========================================================================
 
+    // Acepta "12.500,50", "12,500.50", "12500.5", "12.500" y "$ 12.500"
+    function parseMoneyInput(raw) {
+      let v = String(raw || '').replace(/[^\d.,]/g, '');
+      const lastComma = v.lastIndexOf(',');
+      const lastDot = v.lastIndexOf('.');
+      if (lastComma >= 0 && lastDot >= 0) {
+        const decimal = lastComma > lastDot ? ',' : '.';
+        v = v.split(decimal === ',' ? '.' : ',').join('').replace(decimal, '.');
+      } else if (lastComma >= 0 || lastDot >= 0) {
+        const sep = lastComma >= 0 ? ',' : '.';
+        // Un separador repetido o seguido de 3 cifras es de miles
+        const isThousands = v.split(sep).length > 2 || /^[1-9]\d{0,2}[.,]\d{3}$/.test(v);
+        v = isThousands ? v.split(sep).join('') : v.replace(sep, '.');
+      }
+      return parseFloat(v) || 0;
+    }
+
     function handleDeepLinks() {
       const params = new URLSearchParams(window.location.search);
       if (!params.toString()) return;
@@ -7656,8 +7842,8 @@
       };
 
       if (params.get('add') === '1') {
-        const rawMonto = (params.get('monto') || '').replace(',', '.');
-        const monto = parseFloat(rawMonto);
+        const monto = parseMoneyInput(params.get('monto'));
+        const today = getTodayISO();
         const titulo = (params.get('titulo') || '').trim() || 'Gasto rápido';
         const rawMedio = (params.get('medio') || 'contado').trim().toLowerCase();
         let medio = 'contado';
@@ -7682,8 +7868,8 @@
             category: detectedCat,
             paymentMethod: medio,
             installments: cuotas,
-            day: 18,
-            monthKey: getSelectedMonthKey(),
+            day: Number(today.slice(8, 10)),
+            monthKey: today.slice(0, 7),
           });
           cleanUrl();
           renderApp();
@@ -7728,7 +7914,20 @@
       window.addEventListener('resize', syncViewportHeight);
       window.addEventListener('orientationchange', () => setTimeout(syncViewportHeight, 120));
 
-      loadState();
+      const loadNotice = loadState();
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+      // Si la app quedó abierta y cambió el mes, pasar al mes nuevo
+      let lastSeenMonth = getTodayISO().slice(0, 7);
+      document.addEventListener('visibilitychange', () => {
+        const thisMonth = getTodayISO().slice(0, 7);
+        if (document.visibilityState !== 'visible' || thisMonth === lastSeenMonth) return;
+        const wasOnCurrent = getSelectedMonthKey() === lastSeenMonth;
+        lastSeenMonth = thisMonth;
+        rebuildSelectableMonths();
+        if (wasOnCurrent) selectMonth(thisMonth);
+        renderApp();
+      });
 
       // Brand click -> Inicio
       document.getElementById('btn-brand-home').addEventListener('click', () => {
@@ -8037,26 +8236,29 @@
 
       document.getElementById('btn-refresh-fx').addEventListener('click', () => fetchLiveFxRates(false));
 
+      const downloadJson = (payload, name) => {
+        const url = URL.createObjectURL(new Blob([payload], { type: 'application/json' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${name}-${getTodayISO()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+
       document.getElementById('btn-export-json').addEventListener('click', () => {
         try {
-          const payload = JSON.stringify(state.data, null, 2);
-          const blob = new Blob([payload], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const now = new Date();
-          const yyyy = now.getFullYear();
-          const mm = String(now.getMonth() + 1).padStart(2, '0');
-          const dd = String(now.getDate()).padStart(2, '0');
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `cuentian-respaldo-${yyyy}-${mm}-${dd}.json`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
-          showToast('Respaldo JSON exportado');
+          downloadJson(buildBackupPayload(), 'cuentian-respaldo');
+          showToast('Respaldo exportado (sin tu clave de sincronización)');
         } catch (err) {
-          showToast('No se pudo exportar el respaldo');
+          showToast('No se pudo exportar el respaldo', { error: true });
         }
+      });
+
+      document.getElementById('btn-export-damaged').addEventListener('click', () => {
+        const raw = localStorage.getItem(DAMAGED_KEY);
+        if (raw !== null) downloadJson(raw, 'cuentian-datos-danados');
       });
 
       const importInput = document.getElementById('input-import-json');
@@ -8076,7 +8278,13 @@
               showToast('Archivo de respaldo inválido');
               return;
             }
+            const currentSync = { ...getSyncSettings() };
             state.data = migrateLoadedData(parsed);
+            // El respaldo no trae la clave: conservar la de este dispositivo si es el mismo puente
+            const importedSync = getSyncSettings();
+            if (!importedSync.secret && (!importedSync.url || importedSync.url === currentSync.url)) {
+              state.data.settings.sync = currentSync;
+            }
             saveState();
             closeModalById('settings-modal');
             renderApp();
@@ -8096,7 +8304,6 @@
         state.data = createDemoData();
         state.data.settings.tutorialSeen = true;
         state.data.settings.isDemoData = true;
-        state.selectedMonthIndex = 6;
         state.expandedCardSummaries.clear();
         state.expandedPendingCards.clear();
         state.expandedSplitRows.clear();
@@ -8105,6 +8312,7 @@
         state.sync.settlementParticipantOverrides = {};
         seedDemoSyncItemsIfNeeded();
         saveState();
+        selectMonth(DEMO_MONTH);
         closeModalById('settings-modal');
         renderApp();
         showToast('Datos demo restaurados');
@@ -8157,6 +8365,7 @@
       if (!handledDeepLink && state.data.settings && !state.data.settings.tutorialSeen) {
         openTutorialModal(0);
       }
+      if (loadNotice) showToast(loadNotice, { error: true });
       fetchLiveFxRates(true);
       if (isSyncConfigured()) {
         fetchSyncInbox({ silent: true });

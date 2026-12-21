@@ -22,11 +22,17 @@
  *    para aceptar permisos y generar el primer reporte.
  * 8. En Cuentian -> Ajustes (engranaje) -> "Sincronización · Mercado Pago":
  *    pegá la URL /exec y tu SYNC_SECRET -> "Guardar y probar".
+ *
+ * Al actualizar este archivo: pegá todo, guardá y después "Implementar" ->
+ * "Administrar implementaciones" -> lápiz -> Versión: "Nueva versión" -> "Implementar".
+ * Así se mantiene la misma URL.
  */
 
 const SHEET_NAME = 'Pendientes';
 const MP_BASE_URL = 'https://api.mercadopago.com';
-const LOOKBACK_DAYS = 2; // Últimas 48 hs: más rápido para MP y con margen de sobra entre corridas
+const LOOKBACK_DAYS = 2; // Ventana mínima; se amplía sola si el puente estuvo cortado
+const MAX_LOOKBACK_DAYS = 59; // MP admite hasta 60 días por reporte
+const MAX_REPORTS_PER_RUN = 5;
 
 const HEADERS = [
   'externalId',
@@ -75,6 +81,7 @@ function doGet(e) {
         ok: true,
         count: items.length,
         lastReportFile: props.getProperty('LAST_REPORT_FILE') || null,
+        health: getHealth_(),
         lastReportRequestedAt: props.getProperty('LAST_REPORT_REQUESTED_AT') || null,
       });
     }
@@ -83,6 +90,7 @@ function doGet(e) {
       return jsonResponse({
         ok: true,
         items: getPendingItems_(),
+        health: getHealth_(),
         lastReportFile: props.getProperty('LAST_REPORT_FILE') || null,
       });
     }
@@ -105,6 +113,7 @@ function doGet(e) {
         added: collected.added,
         requestedNewReport: requested,
         items: getPendingItems_(),
+        health: getHealth_(),
         lastReportFile: props.getProperty('LAST_REPORT_FILE') || null,
       });
     }
@@ -125,18 +134,49 @@ function jsonResponse(payload) {
 // 2. ACTIVADORES AUTOMÁTICOS DE MERCADO PAGO (release_report + payments/{id})
 // =============================================================================
 
+/** Guarda el último error de cada tarea para que Cuentian pueda avisar. */
+function trackErrors_(key, task) {
+  const props = PropertiesService.getScriptProperties();
+  try {
+    const result = task();
+    props.deleteProperty(key);
+    return result;
+  } catch (err) {
+    props.setProperty(key, String(err && err.message ? err.message : err).slice(0, 300));
+    throw err;
+  }
+}
+
+function getHealth_() {
+  const props = PropertiesService.getScriptProperties();
+  return {
+    lastReportAt: props.getProperty('LAST_REPORT_CREATED_AT') || null,
+    lastError: props.getProperty('LAST_ERROR_COLLECT') || props.getProperty('LAST_ERROR_REQUEST') || null,
+  };
+}
+
 /**
- * Solicita a Mercado Pago un reporte CSV de los últimos LOOKBACK_DAYS días.
- * Programar cada 4 horas (o 1 vez al día).
+ * Solicita a Mercado Pago un reporte CSV desde el último reporte procesado
+ * (mínimo LOOKBACK_DAYS días). Programar cada 4 horas (o 1 vez al día).
  */
 function requestMercadoPagoReport() {
+  return trackErrors_('LAST_ERROR_REQUEST', requestReport_);
+}
+
+function requestReport_() {
   const token = getMpToken_();
   const now = new Date();
   const tz = 'America/Argentina/Buenos_Aires';
   const todayArt = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
   // Máximo exacto permitido por MP: fin del día actual en Argentina (23:59:59-03:00 = 02:59:59Z del día siguiente)
   const end = new Date(todayArt + 'T23:59:59-03:00');
-  const begin = new Date(end.getTime() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  let beginMs = end.getTime() - LOOKBACK_DAYS * DAY_MS;
+  // Si hubo un corte, retomar un día antes del último reporte procesado
+  const lastCreated = PropertiesService.getScriptProperties().getProperty('LAST_REPORT_CREATED_AT');
+  const lastMs = lastCreated ? new Date(lastCreated).getTime() : NaN;
+  if (!isNaN(lastMs)) beginMs = Math.min(beginMs, lastMs - DAY_MS);
+  const begin = new Date(Math.max(beginMs, end.getTime() - MAX_LOOKBACK_DAYS * DAY_MS));
 
   const payload = {
     begin_date: begin.toISOString().replace(/\.\d{3}Z$/, 'Z'),
@@ -182,6 +222,17 @@ function maybeRequestReportIfStale_(minMinutes) {
  * Programar cada 30 minutos.
  */
 function collectMercadoPagoReports() {
+  // Evita filas duplicadas si coinciden el activador y un "Sincronizar" manual
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { added: 0, fileName: null, busy: true };
+  try {
+    return trackErrors_('LAST_ERROR_COLLECT', collectReports_);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function collectReports_() {
   const token = getMpToken_();
   const props = PropertiesService.getScriptProperties();
   const lastProcessedFile = props.getProperty('LAST_REPORT_FILE') || '';
@@ -202,7 +253,7 @@ function collectMercadoPagoReports() {
   // Filtrar reportes listos y ordenar del más reciente al más antiguo
   const readyList = results
     .filter(function (r) {
-      return r && r.file_name && String(r.status || '').toLowerCase() !== 'pending';
+      return r && r.file_name && !/pending|processing|progress|error|fail|deleted/i.test(String(r.status || ''));
     })
     .sort(function (a, b) {
       const ta = a.date_created ? new Date(a.date_created).getTime() : 0;
@@ -211,30 +262,36 @@ function collectMercadoPagoReports() {
       return String(b.file_name || '').localeCompare(String(a.file_name || ''));
     });
 
-  const ready = readyList[0];
+  // Procesar todos los reportes posteriores al último, del más viejo al más nuevo
+  const lastIdx = readyList.map(function (r) { return r.file_name; }).indexOf(lastProcessedFile);
+  const queue = (lastIdx === -1 ? readyList.slice(0, 1) : readyList.slice(0, lastIdx))
+    .reverse()
+    .slice(0, MAX_REPORTS_PER_RUN);
 
-  if (!ready || ready.file_name === lastProcessedFile) {
-    return { added: 0, fileName: ready ? ready.file_name : null };
-  }
-
-  const csvRes = UrlFetchApp.fetch(
-    MP_BASE_URL + '/v1/account/release_report/' + encodeURIComponent(ready.file_name),
-    {
-      method: 'get',
-      headers: { Authorization: 'Bearer ' + token },
-      muteHttpExceptions: true,
+  let added = 0;
+  let fileName = lastProcessedFile || null;
+  queue.forEach(function (report) {
+    const csvRes = UrlFetchApp.fetch(
+      MP_BASE_URL + '/v1/account/release_report/' + encodeURIComponent(report.file_name),
+      {
+        method: 'get',
+        headers: { Authorization: 'Bearer ' + token },
+        muteHttpExceptions: true,
+      }
+    );
+    if (csvRes.getResponseCode() < 200 || csvRes.getResponseCode() >= 300) {
+      throw new Error('Error descargando CSV MP: ' + csvRes.getContentText());
     }
-  );
 
-  if (csvRes.getResponseCode() < 200 || csvRes.getResponseCode() >= 300) {
-    throw new Error('Error descargando CSV MP: ' + csvRes.getContentText());
-  }
+    added += ingestReleaseReportCsv_(csvRes.getContentText('UTF-8'), token);
+    fileName = report.file_name;
+    props.setProperty('LAST_REPORT_FILE', fileName);
+    if (report.date_created) props.setProperty('LAST_REPORT_CREATED_AT', report.date_created);
+  });
+  // Asegurar que las filas estén escritas antes de liberar el bloqueo
+  SpreadsheetApp.flush();
 
-  const csvText = csvRes.getContentText('UTF-8');
-  const added = ingestReleaseReportCsv_(csvText, token);
-  props.setProperty('LAST_REPORT_FILE', ready.file_name);
-
-  return { added: added, fileName: ready.file_name };
+  return { added: added, fileName: fileName };
 }
 
 // =============================================================================
