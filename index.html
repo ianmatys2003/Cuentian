@@ -119,6 +119,14 @@
       opacity: 1;
     }
 
+    /* Gráfico de Inicio: se recorre pasando el dedo */
+    #home-chart-svg {
+      touch-action: none;
+      cursor: crosshair;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
     /* Hide number input arrows */
     input[type="number"]::-webkit-inner-spin-button,
     input[type="number"]::-webkit-outer-spin-button {
@@ -1246,6 +1254,7 @@
       selectedMonthIndex: 0,        // Set by loadState(): current month (or DEMO_MONTH in demo mode)
       homeComparePrev: false,       // Opt-in previous-month dashed line on Home cumulative curve
       homeChartFilter: 'ambos',     // 'ambos' | 'contado' | 'tarjeta'
+      homeChart: null,              // Serie y escala del gráfico dibujado, para mover el cursor sin re-render
       data: createDemoData(),
       filters: {
         search: '',
@@ -2191,7 +2200,7 @@
         running += dailyBuckets[d];
         cumulative.push(Math.max(0, running));
       }
-      return { cumulative, daysInMonth, total: Math.max(0, running), lastActivityDay };
+      return { cumulative, daily: dailyBuckets, daysInMonth, total: Math.max(0, running), lastActivityDay };
     }
 
     function buildHomeCumulativeChartSVG(monthKey, comparePrev, filterMode = 'ambos', curSeries = null) {
@@ -2246,55 +2255,17 @@
         prevLinePath = `M ${prevPts.join(' L ')}`;
       }
 
-      // Vertical dashed card closing date markers (shown in 'ambos' & 'tarjeta')
-      let closingMarkersSvg = '';
-      if (filterMode !== 'contado') {
-        const cards = getCards();
-        const byCloseDay = new Map();
-        cards.forEach(c => {
-          const cd = Math.min(Math.max(1, Number(c.closeDay) || 24), cur.daysInMonth);
-          if (!byCloseDay.has(cd)) byCloseDay.set(cd, []);
-          byCloseDay.get(cd).push(c);
-        });
-        const uniqueClosing = Array.from(byCloseDay.entries())
-          .sort((a, b) => a[0] - b[0])
-          .map(([day, list]) => ({
-            day,
-            x: xForDay(day, cur.daysInMonth),
-            color: list.length === 1 ? (list[0].color || '#C2410C') : '#C2410C',
-            shortName: list.length === 1 ? (list[0].name || 'Cierre').split(' ')[0] : 'Cierre',
-          }));
-
-        closingMarkersSvg = uniqueClosing.map((m, idx) => {
-          const prevM = idx > 0 ? uniqueClosing[idx - 1] : null;
-          const isTight = prevM && Math.abs(m.x - prevM.x) < 42;
-          const label = uniqueClosing.length === 1
-            ? `Cierre ${m.day}`
-            : (isTight ? `C${m.day}` : `${m.shortName} ${m.day}`);
-          const anchor = m.x > svgW - 34 ? 'end' : (m.x < padL + 22 ? 'start' : 'middle');
-          return `
-            <g>
-              <line x1="${m.x.toFixed(1)}" y1="${padT}" x2="${m.x.toFixed(1)}" y2="${(padT + plotH).toFixed(1)}" stroke="${escapeHTML(m.color)}" stroke-opacity="0.55" stroke-width="1.25" stroke-dasharray="2.5 2.5" />
-              <text x="${m.x.toFixed(1)}" y="${padT - 5}" text-anchor="${anchor}" fill="${escapeHTML(m.color)}" font-size="8.5" font-weight="700" font-family="Inter, sans-serif">${escapeHTML(label)}</text>
-            </g>
-          `;
-        }).join('');
-      }
-
       const xTicks = [1, 10, 20, cur.daysInMonth];
       const topLineY = padT.toFixed(1);
       const midLineY = (padT + plotH * 0.5).toFixed(1);
       const baseLineY = (padT + plotH).toFixed(1);
 
-      const compareCurAtEnd = cur.cumulative[activeEndDay] || 0;
-      const comparePrevAtSameDay = prev
-        ? (prev.cumulative[Math.min(activeEndDay, prev.daysInMonth)] || 0)
-        : 0;
-      const compareDiff = compareCurAtEnd - comparePrevAtSameDay;
+      state.homeChart = { monthKey, cur, prev, prevShort, activeEndDay, xForDay, yForVal };
 
       return `
         <div class="space-y-1.5">
-          <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full h-[116px] overflow-visible" role="img" aria-label="Ritmo de consumo acumulado del mes">
+          <svg id="home-chart-svg" viewBox="0 0 ${svgW} ${svgH}" class="w-full h-[116px] overflow-visible" role="img" aria-label="Ritmo de consumo acumulado del mes">
+            <rect x="${padL}" y="0" width="${plotW}" height="${svgH}" fill="transparent" />
             <defs>
               <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.18" />
@@ -2304,14 +2275,15 @@
             <line x1="${padL}" y1="${topLineY}" x2="${svgW - padR}" y2="${topLineY}" stroke="#EFEFEA" stroke-width="1" />
             <line x1="${padL}" y1="${midLineY}" x2="${svgW - padR}" y2="${midLineY}" stroke="#EFEFEA" stroke-width="1" />
             <line x1="${padL}" y1="${baseLineY}" x2="${svgW - padR}" y2="${baseLineY}" stroke="#E7E7E2" stroke-width="1" />
-            ${closingMarkersSvg}
             <text x="${padL - 6}" y="${Number(topLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="600" font-family="Inter, sans-serif">${rawPeak > 0 ? formatCompactARS(axisMax) : '$ 10k'}</text>
             <text x="${padL - 6}" y="${Number(midLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="500" font-family="Inter, sans-serif">${rawPeak > 0 ? formatCompactARS(axisMax / 2) : '$ 5k'}</text>
             <text x="${padL - 6}" y="${Number(baseLineY) + 3}" text-anchor="end" fill="#6E6E6A" font-size="8.5" font-weight="500" font-family="Inter, sans-serif">$ 0</text>
             ${prevLinePath ? `<path d="${prevLinePath}" fill="none" stroke="#9E9E97" stroke-width="1.5" stroke-dasharray="3.5 3.5" stroke-linecap="round" />` : ''}
             ${curAreaPath ? `<path d="${curAreaPath}" fill="url(#${gradId})" />` : ''}
             ${curLinePath ? `<path d="${curLinePath}" fill="none" stroke="${strokeColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />` : ''}
-            <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.5" fill="${strokeColor}" stroke="#FFFFFF" stroke-width="1.5" />
+            <line id="home-chart-cursor" y1="${padT}" y2="${(padT + plotH).toFixed(1)}" stroke="#6E6E6A" stroke-width="1.2" stroke-dasharray="3 3" opacity="0" />
+            <circle id="home-chart-last-dot" cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.5" fill="${strokeColor}" stroke="#FFFFFF" stroke-width="1.5" />
+            <circle id="home-chart-dot" r="5" fill="${strokeColor}" stroke="#FFFFFF" stroke-width="2.2" opacity="0" />
             ${xTicks.map((d, idx) => {
               const anchor = idx === 0 ? 'start' : (idx === xTicks.length - 1 ? 'end' : 'middle');
               return `<text x="${xForDay(d, cur.daysInMonth).toFixed(1)}" y="${svgH - 3}" text-anchor="${anchor}" fill="#6E6E6A" font-size="9" font-weight="500" font-family="Inter, sans-serif">${d}</text>`;
@@ -2321,15 +2293,82 @@
             <div class="flex items-center justify-between text-[10.5px] text-stone tabular-nums pt-0.5">
               <span class="inline-flex items-center gap-1.5">
                 <span class="w-3 border-t-2 border-dashed border-[#9E9E97]"></span>
-                <span>${escapeHTML(prevShort)} al día ${activeEndDay}: ${formatCompactARS(comparePrevAtSameDay)}</span>
+                <span id="home-chart-compare-label"></span>
               </span>
-              <span class="font-semibold ${compareDiff <= 0 ? 'text-forest' : 'text-terracotta'}">
-                ${compareDiff === 0 ? 'Igual' : `${compareDiff > 0 ? '+' : '-'}${formatCompactARS(Math.abs(compareDiff))}`}
-              </span>
+              <span id="home-chart-compare-diff"></span>
             </div>
           ` : ''}
         </div>
       `;
+    }
+
+    // Muestra un día del gráfico (null = estado normal). No vuelve a dibujar la vista, así el arrastre no se corta
+    function showHomeChartDay(rawDay) {
+      const el = (id) => document.getElementById(id);
+      const chart = state.homeChart;
+      if (!chart || !el('home-chart-svg')) return;
+      const { monthKey, cur, prev, prevShort, activeEndDay, xForDay, yForVal } = chart;
+      const isActive = rawDay !== null;
+      const day = isActive ? Math.min(activeEndDay, Math.max(1, Math.round(rawDay))) : activeEndDay;
+
+      el('home-chart-cursor').setAttribute('opacity', isActive ? '1' : '0');
+      el('home-chart-dot').setAttribute('opacity', isActive ? '1' : '0');
+      el('home-chart-last-dot').setAttribute('opacity', isActive ? '0' : '1');
+      el('home-chart-day').classList.toggle('invisible', !isActive);
+      el('home-chart-total').textContent = formatCompactARS(isActive ? cur.cumulative[day] : cur.total);
+
+      if (isActive) {
+        const x = xForDay(day, cur.daysInMonth).toFixed(1);
+        el('home-chart-cursor').setAttribute('x1', x);
+        el('home-chart-cursor').setAttribute('x2', x);
+        el('home-chart-dot').setAttribute('cx', x);
+        el('home-chart-dot').setAttribute('cy', yForVal(cur.cumulative[day]).toFixed(1));
+
+        const [y, m] = monthKey.split('-').map(Number);
+        const weekday = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'][new Date(y, m - 1, day).getDay()];
+        const isToday = getTodayISO() === `${monthKey}-${String(day).padStart(2, '0')}`;
+        el('home-chart-day-label').textContent = isToday ? 'Hoy' : `${weekday} ${day} ${formatMonthShort(monthKey)}`;
+        el('home-chart-day-amount').textContent = formatARS(cur.daily[day]);
+      }
+
+      if (prev && el('home-chart-compare-label')) {
+        const prevValue = prev.cumulative[Math.min(day, prev.daysInMonth)] || 0;
+        const diff = cur.cumulative[day] - prevValue;
+        el('home-chart-compare-label').textContent = `${prevShort} al día ${day}: ${formatCompactARS(prevValue)}`;
+        el('home-chart-compare-diff').textContent = diff === 0 ? 'Igual' : `${diff > 0 ? '+' : '-'}${formatCompactARS(Math.abs(diff))}`;
+        el('home-chart-compare-diff').className = `font-semibold ${diff <= 0 ? 'text-forest' : 'text-terracotta'}`;
+      }
+    }
+
+    function bindHomeChart() {
+      const svg = document.getElementById('home-chart-svg');
+      if (!svg || !state.homeChart) return;
+      showHomeChartDay(null);
+
+      const showAt = (clientX) => {
+        const ctm = svg.getScreenCTM();
+        if (!ctm) return;
+        const { cur, xForDay } = state.homeChart;
+        const x1 = xForDay(1, cur.daysInMonth);
+        const step = xForDay(2, cur.daysInMonth) - x1;
+        showHomeChartDay(1 + ((clientX - ctm.e) / ctm.a - x1) / step);
+      };
+      let dragging = false;
+      const release = () => {
+        dragging = false;
+        showHomeChartDay(null);
+      };
+      svg.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        try { svg.setPointerCapture(e.pointerId); } catch (err) {}
+        showAt(e.clientX);
+      });
+      svg.addEventListener('pointermove', (e) => {
+        if (dragging || e.pointerType === 'mouse') showAt(e.clientX);
+      });
+      svg.addEventListener('pointerup', release);
+      svg.addEventListener('pointercancel', release);
+      svg.addEventListener('pointerleave', () => { if (!dragging) release(); });
     }
 
     function renderInicioView() {
@@ -2505,7 +2544,7 @@
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-1.5 min-w-0">
                 <span class="text-[11px] font-semibold text-ink">Ritmo de gasto (${escapeHTML(shortM)})</span>
-                <span class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums">${formatCompactARS(curSeries.total)}</span>
+                <span id="home-chart-total" class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums">${formatCompactARS(curSeries.total)}</span>
               </div>
               <button
                 type="button"
@@ -2517,6 +2556,7 @@
                 <span>vs. ${escapeHTML(prevShort)}</span>
               </button>
             </div>
+            <div class="flex items-center justify-between gap-2">
             <div class="inline-flex p-0.5 rounded-full bg-paper border border-hairline">
               ${[
                 { key: 'ambos', label: 'Ambos' },
@@ -2536,6 +2576,11 @@
                   >${opt.label}</button>
                 `;
               }).join('')}
+            </div>
+              <div id="home-chart-day" class="text-right shrink-0 leading-tight invisible" aria-live="polite">
+                <p id="home-chart-day-label" class="text-[10.5px] text-stone">&nbsp;</p>
+                <p id="home-chart-day-amount" class="font-display font-bold text-[14px] text-ink tabular-nums">&nbsp;</p>
+              </div>
             </div>
             ${buildHomeCumulativeChartSVG(monthKey, state.homeComparePrev, chartFilter, curSeries)}
           </div>
@@ -4453,6 +4498,7 @@
       }
 
       bindDynamicEvents();
+      if (state.activeTab === 'inicio') bindHomeChart();
       lucide.createIcons();
     }
 
@@ -6626,7 +6672,7 @@
         tab: 'inicio',
         iconType: 'logo',
         title: 'Bienvenido a Cuentian',
-        body: 'Cargamos una demo completa para mostrarte cómo funciona. En Inicio ves tu consumo real del mes por fecha de compra (igual que Análisis), el ritmo diario filtrable (Ambos, Contado o Tarjeta) con líneas de cierre, y tus resúmenes por pagar.',
+        body: 'Cargamos una demo completa para mostrarte cómo funciona. En Inicio ves tu consumo real del mes por fecha de compra (igual que Análisis), el ritmo diario filtrable (Ambos, Contado o Tarjeta) pasando el dedo por el gráfico, y tus resúmenes por pagar.',
         pills: ['ARS + USD', 'Ritmo diario', 'Resúmenes'],
         tip: null,
       },

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cuentian-v33';
+const CACHE_NAME = 'cuentian-v34';
 // Librerías y tipografías externas: caché aparte para que sobreviva a cada versión.
 // Si cambia una URL en index.html, cambiarla acá y subir el número de CDN_CACHE.
 const CDN_CACHE = 'cuentian-cdn-v1';
