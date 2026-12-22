@@ -2200,7 +2200,7 @@
         running += dailyBuckets[d];
         cumulative.push(Math.max(0, running));
       }
-      return { cumulative, daily: dailyBuckets, daysInMonth, total: Math.max(0, running), lastActivityDay };
+      return { cumulative, daysInMonth, total: Math.max(0, running), lastActivityDay };
     }
 
     function buildHomeCumulativeChartSVG(monthKey, comparePrev, filterMode = 'ambos', curSeries = null) {
@@ -2315,7 +2315,6 @@
       el('home-chart-dot').setAttribute('opacity', isActive ? '1' : '0');
       el('home-chart-last-dot').setAttribute('opacity', isActive ? '0' : '1');
       el('home-chart-day').classList.toggle('invisible', !isActive);
-      el('home-chart-total').textContent = formatCompactARS(isActive ? cur.cumulative[day] : cur.total);
 
       if (isActive) {
         const x = xForDay(day, cur.daysInMonth).toFixed(1);
@@ -2328,7 +2327,7 @@
         const weekday = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'][new Date(y, m - 1, day).getDay()];
         const isToday = getTodayISO() === `${monthKey}-${String(day).padStart(2, '0')}`;
         el('home-chart-day-label').textContent = isToday ? 'Hoy' : `${weekday} ${day} ${formatMonthShort(monthKey)}`;
-        el('home-chart-day-amount').textContent = formatARS(cur.daily[day]);
+        el('home-chart-day-amount').textContent = formatARS(cur.cumulative[day]);
       }
 
       if (prev && el('home-chart-compare-label')) {
@@ -2544,7 +2543,7 @@
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-1.5 min-w-0">
                 <span class="text-[11px] font-semibold text-ink">Ritmo de gasto (${escapeHTML(shortM)})</span>
-                <span id="home-chart-total" class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums">${formatCompactARS(curSeries.total)}</span>
+                <span class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink tabular-nums">${formatCompactARS(curSeries.total)}</span>
               </div>
               <button
                 type="button"
